@@ -61,3 +61,7 @@ Temel UX hedefi: Uygulama açıldığında **5 dakika içinde** alışveriş kar
 - **Faz 1 (Çekirdek Veri & Arama):** `StorageRepository`, konum profilleri, `marketfiyati` adaptörü + fixture testleri, birim normalizasyonu, delta fiyat geçmişi ve hibrit arama (canlı + İlk 20).
 - **Faz 2 (Sepet & Aktüel):** 15+ kalemlik sepet, `Muadil` eşleştirme, 2-market / 50 TL optimizasyon motoru ve haftalık aktüel rozet adaptörü.
 - **Faz 3 (Senkronizasyon & Android APK):** macOS ↔ Android libSQL senkronizasyonu, Koyu/Açık tema UI cilası (`anti-slop-design`) ve imzalı Android APK çıktısı.
+
+- **Dur ve Danış Kuralı (Kritik Değişiklik ve Sorunlarda Tahmin Yasak):**
+  - Mimaride kritik bir değişiklik gerektiğinde, bir kütüphane/API beklendiği gibi çalışmadığında, belirsiz bir gereksinimle karşılaşıldığında veya mevcut kurallardan birini esnetmek gerektiğinde **asla kendi başına varsayım yapıp kod yazmaya devam etme**.
+  - O anda dur; (1) karşılaştığın somut sorunu, (2) 2–3 teknik çözüm seçeneğini ve artı/eksilerini, (3) kendi önerini kısaca sun ve kullanıcıdan onay almadan tek satır değişiklik yapma.
