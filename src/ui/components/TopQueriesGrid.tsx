@@ -28,8 +28,8 @@ export function TopQueriesGrid({
       <section className="empty-state" aria-label="İlk 20 boş">
         <h2 className="empty-title">İlk 20 hızlı erişim henüz boş</h2>
         <p className="empty-text">
-          Aradığınız veya incelediğiniz ürünler burada otomatik toplanır. Başlamak için arama
-          çubuğuna bir ürün yazın (ör. kaşar peyniri).
+          İncelediğiniz veya listeye eklediğiniz ürünler burada otomatik toplanır. Başlamak için
+          arama çubuğuna bir ürün yazın (ör. kaşar peyniri).
         </p>
       </section>
     );
@@ -50,7 +50,7 @@ export function TopQueriesGrid({
             onClick={() => onSelectQuery(item.displayLabel)}
           >
             <span className="quick-tile-label">{item.displayLabel}</span>
-            <span className="quick-tile-count">{item.searchCount}</span>
+            <span className="quick-tile-count">{item.viewCount}</span>
           </button>
         ))}
       </div>

@@ -16,6 +16,7 @@ use ulid::Ulid;
 
 const SCHEMA_0001_SQL: &str = include_str!("../../migrations/0001_initial_schema.sql");
 const SCHEMA_0002_SQL: &str = include_str!("../../migrations/0002_basket_and_aktuel.sql");
+const SCHEMA_0003_SQL: &str = include_str!("../../migrations/0003_phase3_0_cleanup.sql");
 
 #[derive(Clone)]
 pub struct SqliteRepository {
@@ -64,6 +65,7 @@ impl SqliteRepository {
 
         Self::apply_migration(conn, 1, SCHEMA_0001_SQL)?;
         Self::apply_migration(conn, 2, SCHEMA_0002_SQL)?;
+        Self::apply_migration(conn, 3, SCHEMA_0003_SQL)?;
 
         Ok(())
     }
@@ -940,39 +942,34 @@ impl StorageRepository for SqliteRepository {
         product_key: Option<&str>,
         kind: InteractionKind,
     ) -> Result<(), AppError> {
+        // Debounce kaynakli yarim aramalarin Ilk 20 listesine yazilmasini kesin olarak engelle.
+        if matches!(kind, InteractionKind::Search) {
+            return Ok(());
+        }
+        let Some(product_key) = product_key.map(str::trim).filter(|k| !k.is_empty()) else {
+            return Ok(());
+        };
         let normalized_query = normalized_query.trim().to_string();
         if normalized_query.is_empty() {
             return Ok(());
         }
         let display_label = display_label.trim().to_string();
-        let product_key = product_key.map(|k| k.to_string());
+        let product_key = product_key.to_string();
 
         self.run_blocking(move |conn| {
             let now = now_rfc3339();
-            let (init_search, init_view) = match kind {
-                InteractionKind::Search => (1_i64, 0_i64),
-                InteractionKind::View => (0_i64, 1_i64),
-            };
 
             conn.execute(
                 "INSERT INTO top_queries (
                     normalized_query, display_label, canonical_product_key,
                     search_count, view_count, is_pinned, last_interacted_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)
+                ) VALUES (?1, ?2, ?3, 0, 1, 0, ?4)
                 ON CONFLICT(normalized_query) DO UPDATE SET
                     display_label = excluded.display_label,
                     canonical_product_key = COALESCE(excluded.canonical_product_key, top_queries.canonical_product_key),
-                    search_count = top_queries.search_count + ?4,
-                    view_count = top_queries.view_count + ?5,
+                    view_count = top_queries.view_count + 1,
                     last_interacted_at = excluded.last_interacted_at",
-                params![
-                    normalized_query,
-                    display_label,
-                    product_key,
-                    init_search,
-                    init_view,
-                    now
-                ],
+                params![normalized_query, display_label, product_key, now],
             )
             .map_err(map_db_err)?;
             Ok(())
@@ -987,7 +984,8 @@ impl StorageRepository for SqliteRepository {
                     "SELECT normalized_query, display_label, canonical_product_key,
                             search_count, view_count, is_pinned, last_interacted_at
                      FROM top_queries
-                     ORDER BY is_pinned DESC, search_count DESC, view_count DESC, last_interacted_at DESC
+                     WHERE canonical_product_key IS NOT NULL AND view_count > 0
+                     ORDER BY is_pinned DESC, view_count DESC, last_interacted_at DESC
                      LIMIT ?1",
                 )
                 .map_err(map_db_err)?;
@@ -1084,23 +1082,23 @@ impl StorageRepository for SqliteRepository {
             .map(str::to_string);
 
         self.run_blocking(move |conn| {
-            let exists: Option<String> = conn
+            let product_title: Option<String> = conn
                 .query_row(
-                    "SELECT product_key FROM products WHERE product_key = ?1",
+                    "SELECT title FROM products WHERE product_key = ?1",
                     params![product_key],
                     |row| row.get(0),
                 )
                 .optional()
                 .map_err(map_db_err)?;
 
-            if exists.is_none() {
+            let Some(product_title) = product_title else {
                 return Err(AppError::new(
                     ErrorCode::OptPartialStock,
                     "Secilen urun yerel katalogda bulunamadi",
                     false,
                 )
                 .with_source("sqlite"));
-            }
+            };
 
             let next_sort: i64 = conn
                 .query_row(
@@ -1125,6 +1123,22 @@ impl StorageRepository for SqliteRepository {
                 params![id, product_key, i64::from(clamped_qty), note, next_sort, now],
             )
             .map_err(map_db_err)?;
+
+            let normalized = fold_turkish_ascii(&product_title);
+            if !normalized.is_empty() {
+                let _ = conn.execute(
+                    "INSERT INTO top_queries (
+                        normalized_query, display_label, canonical_product_key,
+                        search_count, view_count, is_pinned, last_interacted_at
+                    ) VALUES (?1, ?2, ?3, 0, 1, 0, ?4)
+                    ON CONFLICT(normalized_query) DO UPDATE SET
+                        display_label = excluded.display_label,
+                        canonical_product_key = excluded.canonical_product_key,
+                        view_count = top_queries.view_count + 1,
+                        last_interacted_at = excluded.last_interacted_at",
+                    params![normalized, product_title, product_key, now],
+                );
+            }
 
             conn.query_row(
                 "SELECT id, product_key, quantity, note, is_checked, sort_order, created_at, updated_at
@@ -1842,20 +1856,106 @@ mod tests {
         assert_eq!(cached.len(), 1);
         assert_eq!(cached[0].id, "a101-fresh");
 
-        repo.record_query_interaction("kasar peyniri", "Kaşar Peyniri", None, InteractionKind::Search)
+        repo.upsert_products(&[
+            sample_product("p-kasar", "Teksüt Kaşar Peyniri 700 Gr"),
+            sample_product("p-sut", "Sütaş Tam Yağlı Süt 1 L"),
+        ])
+        .await
+        .expect("urunler");
+
+        // Ham yarim aramalar kesinlikle top_queries icine yazilmamali
+        repo.record_query_interaction("kas", "kaş", None, InteractionKind::Search)
             .await
-            .expect("q1");
-        repo.record_query_interaction("kasar peyniri", "Kaşar Peyniri", None, InteractionKind::Search)
+            .expect("ignored search");
+        repo.record_query_interaction("kasa", "kaşa", Some("p-kasar"), InteractionKind::Search)
             .await
-            .expect("q2");
-        repo.record_query_interaction("sut", "Süt", None, InteractionKind::Search)
-            .await
-            .expect("q3");
+            .expect("ignored search with key");
+
+        // Yalnizca gercek urun etkilesimleri (View + product_key) kaydedilmeli
+        repo.record_query_interaction(
+            "teksut kasar peyniri 700 gr",
+            "Teksüt Kaşar Peyniri 700 Gr",
+            Some("p-kasar"),
+            InteractionKind::View,
+        )
+        .await
+        .expect("v1");
+        repo.record_query_interaction(
+            "teksut kasar peyniri 700 gr",
+            "Teksüt Kaşar Peyniri 700 Gr",
+            Some("p-kasar"),
+            InteractionKind::View,
+        )
+        .await
+        .expect("v2");
+        repo.record_query_interaction(
+            "sutas tam yagli sut 1 l",
+            "Sütaş Tam Yağlı Süt 1 L",
+            Some("p-sut"),
+            InteractionKind::View,
+        )
+        .await
+        .expect("v3");
 
         let top = repo.get_top_queries(20).await.expect("top");
         assert_eq!(top.len(), 2);
-        assert_eq!(top[0].normalized_query, "kasar peyniri");
-        assert_eq!(top[0].search_count, 2);
+        assert_eq!(top[0].normalized_query, "teksut kasar peyniri 700 gr");
+        assert_eq!(top[0].view_count, 2);
+        assert_eq!(top[0].canonical_product_key.as_deref(), Some("p-kasar"));
+    }
+
+    #[tokio::test]
+    async fn migration_0003_cleans_corrupted_bim_deals_and_partial_queries() {
+        let conn = Connection::open_in_memory().expect("db");
+        conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+        SqliteRepository::apply_migration(&conn, 1, SCHEMA_0001_SQL).expect("m1");
+        SqliteRepository::apply_migration(&conn, 2, SCHEMA_0002_SQL).expect("m2");
+
+        let now = now_rfc3339();
+        conn.execute(
+            "INSERT INTO products (
+                product_key, title, canonical_name, unit_type, pack_count, source_adapter, first_seen_at, updated_at
+             ) VALUES ('p-real', 'Gerçek Ürün 500 g', 'gercek urun 500 g', 'GRAM', 1, 'marketfiyati', ?1, ?1)",
+            params![now],
+        )
+        .expect("prod");
+        conn.execute(
+            "INSERT INTO top_queries (normalized_query, display_label, canonical_product_key, search_count, view_count, is_pinned, last_interacted_at)
+             VALUES ('kas', 'kaş', NULL, 2, 0, 0, ?1),
+                    ('kasa', 'kaşa', 'p-real', 1, 0, 0, ?1),
+                    ('gercek urun 500 g', 'Gerçek Ürün 500 g', 'p-real', 0, 3, 0, ?1)",
+            params![now],
+        )
+        .expect("tq");
+        conn.execute(
+            "INSERT INTO aktuel_deals (
+                id, chain, source_adapter, external_ref, title, canonical_name, unit_type,
+                pack_count, promo_price_try, valid_from, date_label, badge_label, fetched_at
+             ) VALUES ('bad-1', 'BIM', 'bim_aktuel', 'ref-1', 'Bozuk', 'bozuk', 'UNKNOWN', 1, 28900.0, '2026-12-25', '25 Aralık', 'Cuma BİM 28900 ₺', ?1)",
+            params![now],
+        )
+        .expect("deal");
+        conn.execute(
+            "INSERT INTO aktuel_sync_state (source_adapter, last_fetched_at, expires_at, item_count)
+             VALUES ('bim_aktuel', ?1, ?1, 1)",
+            params![now],
+        )
+        .expect("sync_state");
+
+        SqliteRepository::apply_migration(&conn, 3, SCHEMA_0003_SQL).expect("m3");
+
+        let deals_left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM aktuel_deals", [], |r| r.get(0))
+            .expect("count deals");
+        let sync_left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM aktuel_sync_state", [], |r| r.get(0))
+            .expect("count sync");
+        let tq_left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM top_queries", [], |r| r.get(0))
+            .expect("count tq");
+        assert_eq!(deals_left, 0);
+        assert_eq!(sync_left, 0);
+        assert_eq!(tq_left, 1);
     }
 
     #[tokio::test]

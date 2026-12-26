@@ -1,7 +1,5 @@
 use crate::adapters::{search_adapters_partial, MarketSourceAdapter};
-use crate::domain::models::{
-    InteractionKind, LocationProfile, SearchCacheEntry, SearchResponse,
-};
+use crate::domain::models::{LocationProfile, SearchCacheEntry, SearchResponse};
 use crate::domain::normalizer::fold_turkish_ascii;
 use crate::error::{AppError, ErrorCode};
 use crate::services::aktuel::AktuelService;
@@ -158,16 +156,6 @@ impl SearchService {
                         .and_then(|raw| serde_json::from_str(raw).ok())
                         .unwrap_or_default();
 
-                    let _ = self
-                        .repo
-                        .record_query_interaction(
-                            &normalized_query,
-                            trimmed,
-                            products.first().map(|p| p.product.product_key.as_str()),
-                            InteractionKind::Search,
-                        )
-                        .await;
-
                     return Ok(SearchResponse {
                         query: trimmed.to_string(),
                         normalized_query,
@@ -267,16 +255,6 @@ impl SearchService {
         if let Some(aktuel) = &self.aktuel {
             aktuel.attach_badges_to_products(&mut products).await;
         }
-
-        let _ = self
-            .repo
-            .record_query_interaction(
-                &normalized_query,
-                trimmed,
-                products.first().map(|p| p.product.product_key.as_str()),
-                InteractionKind::Search,
-            )
-            .await;
 
         Ok(SearchResponse {
             query: trimmed.to_string(),
@@ -512,7 +490,6 @@ mod tests {
         assert_eq!(stale.warnings[0].code, ErrorCode::NetOffline);
 
         let top = repo.get_top_queries(20).await.expect("top");
-        assert_eq!(top.len(), 1);
-        assert_eq!(top[0].normalized_query, "kasar peyniri");
+        assert!(top.is_empty());
     }
 }

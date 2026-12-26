@@ -377,6 +377,7 @@ export class MarketRadarStore {
     try {
       await this.api.addBasketItem(productKey, quantity, note ?? null);
       await this.refreshBasketAndOptimize();
+      void this.refreshTopQueries();
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
     }
