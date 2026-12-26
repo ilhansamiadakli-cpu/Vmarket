@@ -398,23 +398,68 @@ fn clean_text(el: &ElementRef<'_>, sel: Option<&Selector>) -> Option<String> {
     }
 }
 
-fn parse_bim_price(card: &ElementRef<'_>) -> Option<f64> {
-    let int_raw = clean_text(card, price_int_selector())?;
-    let frac_raw = clean_text(card, price_frac_selector()).unwrap_or_default();
+fn strip_currency_markers(raw: &str) -> String {
+    raw.replace('₺', "")
+        .replace("TL", "")
+        .replace("tl", "")
+        .replace("Tl", "")
+        .replace("tL", "")
+}
 
-    let int_digits: String = int_raw
-        .chars()
-        .filter(|c| c.is_ascii_digit())
-        .collect();
-    if int_digits.is_empty() {
+pub(crate) fn parse_bim_price_parts(int_raw: &str, frac_raw: &str) -> Option<f64> {
+    let int_clean = strip_currency_markers(int_raw);
+    let int_trimmed = int_clean.trim();
+    if int_trimmed.is_empty() {
         return None;
     }
 
-    let frac_digits: String = frac_raw
+    let frac_clean = strip_currency_markers(frac_raw);
+    let fallback_frac: String = frac_clean
         .chars()
         .filter(|c| c.is_ascii_digit())
         .take(2)
         .collect();
+
+    let (int_digits, frac_digits) = if let Some((left, right)) = int_trimmed.rsplit_once(',') {
+        let left_digits: String = left.chars().filter(|c| c.is_ascii_digit()).collect();
+        let inline_frac: String = right
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .take(2)
+            .collect();
+        let chosen_frac = if inline_frac.is_empty() {
+            fallback_frac
+        } else {
+            inline_frac
+        };
+        (left_digits, chosen_frac)
+    } else if let Some((left, right)) = int_trimmed.rsplit_once('.') {
+        let right_trimmed = right.trim();
+        let is_decimal_dot = fallback_frac.is_empty()
+            && !right_trimmed.is_empty()
+            && right_trimmed.len() <= 2
+            && right_trimmed.chars().all(|c| c.is_ascii_digit());
+        if is_decimal_dot {
+            let left_digits: String = left.chars().filter(|c| c.is_ascii_digit()).collect();
+            (left_digits, right_trimmed.to_string())
+        } else {
+            let whole_digits: String = int_trimmed
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .collect();
+            (whole_digits, fallback_frac)
+        }
+    } else {
+        let whole_digits: String = int_trimmed
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect();
+        (whole_digits, fallback_frac)
+    };
+
+    if int_digits.is_empty() {
+        return None;
+    }
 
     let composed = if frac_digits.is_empty() {
         int_digits
@@ -428,6 +473,12 @@ fn parse_bim_price(card: &ElementRef<'_>) -> Option<f64> {
     } else {
         None
     }
+}
+
+fn parse_bim_price(card: &ElementRef<'_>) -> Option<f64> {
+    let int_raw = clean_text(card, price_int_selector())?;
+    let frac_raw = clean_text(card, price_frac_selector()).unwrap_or_default();
+    parse_bim_price_parts(&int_raw, &frac_raw)
 }
 
 /// Bir BİM aktüel HTML sayfasindaki urun kartlarini parse eder.
@@ -707,5 +758,67 @@ mod tests {
             .expect("empty_stock hata vermemeli");
         assert!(batch.deals.is_empty());
         assert!(batch.warnings.is_empty());
+    }
+
+    #[test]
+    fn parses_turkish_kurus_without_multiplying_by_100() {
+        assert_eq!(parse_bim_price_parts("289,00", ""), Some(289.0));
+        assert_eq!(format_badge_price(289.0), "289");
+        assert_ne!(parse_bim_price_parts("289,00", ""), Some(28900.0));
+
+        assert_eq!(parse_bim_price_parts("245,00", "00"), Some(245.0));
+        assert_ne!(parse_bim_price_parts("245,00", "00"), Some(24500.0));
+
+        assert_eq!(parse_bim_price_parts("289,", "90"), Some(289.9));
+        assert_eq!(format_badge_price(289.9), "289,90");
+
+        assert_eq!(parse_bim_price_parts("1.249,50", ""), Some(1249.5));
+        assert_eq!(parse_bim_price_parts("1.249,", "00"), Some(1249.0));
+        assert_eq!(parse_bim_price_parts("289.50", ""), Some(289.5));
+        assert_eq!(parse_bim_price_parts("289,00 ₺", "00"), Some(289.0));
+    }
+
+    #[test]
+    fn parses_inline_and_nested_price_markup_correctly() {
+        let html = r#"
+        <div class="aktuelArea"><div class="productArea">
+          <div class="product">
+            <h2 class="subTitle">TEST</h2>
+            <h2 class="title">Tereyağı</h2>
+            <div class="gramajadet">• 500 g</div>
+            <div class="priceArea">
+              <div class="text quantify">289,00</div>
+              <span class="curr">₺</span>
+            </div>
+            <a href="/aktuel-urunler/tereyagi/aktuel.aspx">Detay</a>
+          </div>
+          <div class="product">
+            <h2 class="subTitle">TEST</h2>
+            <h2 class="title">Kaşar Peyniri</h2>
+            <div class="gramajadet">• 700 g</div>
+            <div class="priceArea">
+              <div class="text quantify">245,<span class="kusurArea"><span class="number">00</span></span></div>
+              <span class="curr">₺</span>
+            </div>
+            <a href="/aktuel-urunler/kasar/aktuel.aspx">Detay</a>
+          </div>
+        </div></div>"#;
+
+        let today = NaiveDate::from_ymd_opt(2026, 12, 26).expect("valid date");
+        let tab = BimDateTab {
+            key: "1739".to_string(),
+            label: "25 Aralık Cuma".to_string(),
+            valid_from: NaiveDate::from_ymd_opt(2026, 12, 25).expect("d"),
+            valid_until: NaiveDate::from_ymd_opt(2026, 12, 31).expect("d2"),
+            short_day_label: "Cuma".to_string(),
+        };
+
+        let batch = parse_bim_aktuel_page(html, Some(&tab), today, FIXED_NOW)
+            .expect("html parse edilmeli");
+        assert_eq!(batch.deals.len(), 2);
+        assert_eq!(batch.deals[0].promo_price_try, 289.0);
+        assert_eq!(batch.deals[0].badge_label, "Cuma BİM 289 ₺");
+        assert_eq!(batch.deals[1].promo_price_try, 245.0);
+        assert_eq!(batch.deals[1].badge_label, "Cuma BİM 245 ₺");
     }
 }
