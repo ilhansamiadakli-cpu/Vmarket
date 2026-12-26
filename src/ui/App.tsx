@@ -21,13 +21,21 @@ import { TopQueriesGrid } from "./components/TopQueriesGrid";
 import "./App.css";
 
 type ThemeMode = "light" | "dark";
+const THEME_STORAGE_KEY = "vmarket-theme";
 
 function detectInitialTheme(): ThemeMode {
-  if (
-    typeof window !== "undefined" &&
-    window.matchMedia("(prefers-color-scheme: dark)").matches
-  ) {
-    return "dark";
+  if (typeof window !== "undefined") {
+    try {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "light" || saved === "dark") {
+        return saved;
+      }
+    } catch {
+      // Depolama erisilemiyorsa sistem temasini kullan.
+    }
+    if (window.matchMedia("(prefers-color-scheme: dark)").matches) {
+      return "dark";
+    }
   }
   return "light";
 }
@@ -35,6 +43,7 @@ function detectInitialTheme(): ThemeMode {
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>(detectInitialTheme);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [basketMobileView, setBasketMobileView] = useState<"list" | "summary">("list");
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const store = useMemo(
@@ -49,6 +58,11 @@ export function App() {
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Sessizce atla.
+    }
   }, [theme]);
 
   useEffect(() => {
@@ -57,6 +71,11 @@ export function App() {
     return unsubscribe;
   }, [store]);
 
+  const sortedProducts = useMemo(
+    () => sortProducts(state.products, state.sortMode),
+    [state.products, state.sortMode],
+  );
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -64,6 +83,19 @@ export function App() {
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
         target?.tagName === "SELECT";
+
+      if ((e.metaKey || e.ctrlKey) && e.key === "1") {
+        e.preventDefault();
+        store.setActiveTab("search");
+        setMobileDetailOpen(false);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === "2") {
+        e.preventDefault();
+        store.setActiveTab("basket");
+        setMobileDetailOpen(false);
+        return;
+      }
 
       if (e.key === "/" && !isInputFocused) {
         e.preventDefault();
@@ -77,17 +109,34 @@ export function App() {
           setMobileDetailOpen(false);
         }
         searchInputRef.current?.blur();
+      } else if (
+        !isInputFocused &&
+        state.activeTab === "search" &&
+        sortedProducts.length > 0 &&
+        (e.key === "ArrowDown" || e.key === "ArrowUp")
+      ) {
+        e.preventDefault();
+        const curIdx = sortedProducts.findIndex(
+          (p) => p.product.productKey === state.selectedProductKey,
+        );
+        const nextIdx =
+          e.key === "ArrowDown"
+            ? Math.min(sortedProducts.length - 1, curIdx + 1)
+            : Math.max(0, curIdx <= 0 ? 0 : curIdx - 1);
+        const nextKey = sortedProducts[nextIdx]?.product.productKey;
+        if (nextKey && nextKey !== state.selectedProductKey) {
+          void store.selectProduct(nextKey);
+          requestAnimationFrame(() => {
+            const node = document.querySelector(`[data-product-key="${CSS.escape(nextKey)}"]`);
+            node?.scrollIntoView({ block: "nearest" });
+          });
+        }
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [state.activeTab, state.query, store]);
-
-  const sortedProducts = useMemo(
-    () => sortProducts(state.products, state.sortMode),
-    [state.products, state.sortMode],
-  );
+  }, [state.activeTab, state.query, state.selectedProductKey, sortedProducts, store]);
 
   const basketQtyByKey = useMemo(() => {
     const map = new Map<string, number>();
@@ -334,7 +383,28 @@ export function App() {
           </section>
         </main>
       ) : (
-        <main className="workspace workspace-basket">
+        <main className={`workspace workspace-basket mobile-view-${basketMobileView}`}>
+          <div className="mobile-basket-toggle" role="tablist" aria-label="Market Defteri görünümü">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={basketMobileView === "list"}
+              className={`mobile-segment-btn ${basketMobileView === "list" ? "is-active" : ""}`}
+              onClick={() => setBasketMobileView("list")}
+            >
+              Liste{basketCount > 0 ? ` (${basketCount})` : ""}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={basketMobileView === "summary"}
+              className={`mobile-segment-btn ${basketMobileView === "summary" ? "is-active" : ""}`}
+              onClick={() => setBasketMobileView("summary")}
+            >
+              Özet
+            </button>
+          </div>
+
           <section className="left-pane basket-left-pane" aria-label="Alışveriş listesi">
             <div className="left-content">
               <BasketView

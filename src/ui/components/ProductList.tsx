@@ -61,7 +61,7 @@ export function ProductList({
         const badges = aktuelBadges ?? [];
 
         return (
-          <li key={product.productKey}>
+          <li key={product.productKey} data-product-key={product.productKey}>
             <div className={`product-card ${isSelected ? "is-selected" : ""}`}>
               <button
                 type="button"

@@ -6,7 +6,7 @@
   --bg-hover: #e4e9e1;
   --text-primary: #141a15;
   --text-secondary: #4a554c;
-  --text-muted: #68756a;
+  --text-muted: #526055;
   --border-subtle: #d4dcd3;
   --border-strong: #b6c2b5;
 
@@ -24,8 +24,8 @@
   --focus-ring: #166547;
 
   /* Rozet tokenlari */
-  --badge-aktuel-bg: #eef2ff;
-  --badge-aktuel-fg: #2b3a8c;
+  --badge-aktuel-bg: #e0f2ef;
+  --badge-aktuel-fg: #0f5c52;
   --badge-sub-bg: #fff1db;
   --badge-sub-fg: #7a4600;
 
@@ -54,6 +54,8 @@
   --space-6: 24px;
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --mobile-nav-h: 56px;
+  --mobile-search-h: 64px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -65,7 +67,7 @@
     --bg-hover: #262f2a;
     --text-primary: #eef2ee;
     --text-secondary: #a5b2a8;
-    --text-muted: #7d8b80;
+    --text-muted: #8f9e92;
     --border-subtle: #29332d;
     --border-strong: #39463e;
 
@@ -82,8 +84,8 @@
     --status-error-bg: #311a18;
     --focus-ring: #52bc91;
 
-    --badge-aktuel-bg: #1e2440;
-    --badge-aktuel-fg: #a9b8ff;
+    --badge-aktuel-bg: #14302c;
+    --badge-aktuel-fg: #7cd8cb;
     --badge-sub-bg: #332614;
     --badge-sub-fg: #f4c675;
 
@@ -110,7 +112,7 @@
   --bg-hover: #262f2a;
   --text-primary: #eef2ee;
   --text-secondary: #a5b2a8;
-  --text-muted: #7d8b80;
+  --text-muted: #8f9e92;
   --border-subtle: #29332d;
   --border-strong: #39463e;
 
@@ -127,8 +129,8 @@
   --status-error-bg: #311a18;
   --focus-ring: #52bc91;
 
-  --badge-aktuel-bg: #1e2440;
-  --badge-aktuel-fg: #a9b8ff;
+  --badge-aktuel-bg: #14302c;
+  --badge-aktuel-fg: #7cd8cb;
   --badge-sub-bg: #332614;
   --badge-sub-fg: #f4c675;
 

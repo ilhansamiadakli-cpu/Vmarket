@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LOCATION_PRESETS } from "../../core";
 import type { LocationPreset, LocationProfile, LocationProfileInput } from "../../core";
 import { IconClose, IconPin, IconPlus, IconTrash } from "./Icons";
@@ -29,6 +29,29 @@ export function LocationSwitcher({
   const [radiusKm, setRadiusKm] = useState("5");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const handlePointerDown = (e: PointerEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
 
   const applyPreset = (preset: LocationPreset) => {
     setLabel(preset.label);
@@ -97,7 +120,7 @@ export function LocationSwitcher({
   };
 
   return (
-    <div className="location-control">
+    <div className="location-control" ref={containerRef}>
       <button
         type="button"
         className="location-trigger"

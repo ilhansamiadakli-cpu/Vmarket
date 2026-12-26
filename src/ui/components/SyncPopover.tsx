@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SyncConfigInput, SyncStatus } from "../../core";
 import { IconClose, IconCloud, IconRefresh, IconTrash } from "./Icons";
 
@@ -40,6 +40,29 @@ export function SyncPopover({
   const [authToken, setAuthToken] = useState("");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const handlePointerDown = (e: PointerEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (open && status?.databaseUrlMasked && !databaseUrl) {
@@ -89,7 +112,7 @@ export function SyncPopover({
       : "sync-dot is-ok";
 
   return (
-    <div className="location-control sync-control">
+    <div className="location-control sync-control" ref={containerRef}>
       <button
         type="button"
         className="icon-button sync-trigger"

@@ -110,7 +110,9 @@ export function BasketView({
                   void onUpdate({ itemId: item.id, isChecked: !item.isChecked })
                 }
               >
-                {item.isChecked && <IconCheck size={13} />}
+                <span className="check-toggle-box" aria-hidden="true">
+                  {item.isChecked && <IconCheck size={13} />}
+                </span>
               </button>
 
               <div className="basket-row-main">
