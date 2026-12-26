@@ -1505,6 +1505,33 @@ button:disabled {
   display: none;
 }
 
+/* Masaustu Split-View: Sol liste ve sag detay paneli bagimsiz kaydirilabilir */
+@media (min-width: 900px) {
+  .app-shell {
+    height: 100vh;
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  .workspace {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .left-pane {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .left-content,
+  .right-pane {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
 /* Mobil Ergonomi: Altta (basparmak bolgesinde) arama cubugu ve gorunum gecisi */
 @media (max-width: 899px) {
   .desktop-nav {
