@@ -76,6 +76,10 @@ playwright-report/
 *.log
 logs/
 
+# --- Dağıtım Çıktıları ve Yerel Yedekler ---
+/Çıktı/
+Çıktı/
+
 # --- Antigravity / Ajan Geçici Dosyaları ---
 # GEMINI.md, .agents/rules/ ve .agents/skills/ GİT'TE TUTULUR.
 .agents/tmp/
