@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Market Radar",
+  "productName": "Vmarket",
   "version": "0.1.0",
   "identifier": "com.vmarket.radar",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Market Radar",
+        "title": "Vmarket",
         "width": 1120,
         "height": 760
       }
