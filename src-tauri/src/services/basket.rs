@@ -4,6 +4,7 @@ use crate::domain::models::{
 };
 use crate::domain::optimizer::optimize_basket_pure;
 use crate::error::{AppError, ErrorCode};
+use crate::services::aktuel::AktuelService;
 use crate::services::search::SearchService;
 use crate::storage::StorageRepository;
 use chrono::{SecondsFormat, Utc};
@@ -13,11 +14,21 @@ use std::sync::Arc;
 pub struct BasketService {
     repo: Arc<dyn StorageRepository>,
     search: Arc<SearchService>,
+    aktuel: Option<Arc<AktuelService>>,
 }
 
 impl BasketService {
     pub fn new(repo: Arc<dyn StorageRepository>, search: Arc<SearchService>) -> Self {
-        Self { repo, search }
+        Self {
+            repo,
+            search,
+            aktuel: None,
+        }
+    }
+
+    pub fn with_aktuel(mut self, aktuel: Arc<AktuelService>) -> Self {
+        self.aktuel = Some(aktuel);
+        self
     }
 
     pub async fn list_items(&self) -> Result<Vec<BasketItemView>, AppError> {
@@ -26,7 +37,10 @@ impl BasketService {
             .get_active_location_profile()
             .await?
             .map(|p| p.id);
-        let items = self.repo.list_basket_items(profile_id.as_deref()).await?;
+        let mut items = self.repo.list_basket_items(profile_id.as_deref()).await?;
+        if let Some(aktuel) = &self.aktuel {
+            aktuel.attach_badges_to_basket(&mut items).await;
+        }
         Ok(items)
     }
 

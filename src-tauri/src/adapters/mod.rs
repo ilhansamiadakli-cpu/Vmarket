@@ -1,6 +1,7 @@
+pub mod bim_aktuel;
 pub mod marketfiyati;
 
-use crate::domain::models::{LocationProfile, PriceObservation, Product, Store};
+use crate::domain::models::{AktuelDeal, LocationProfile, PriceObservation, Product, Store};
 use crate::error::AppError;
 use async_trait::async_trait;
 use futures::future::join_all;
@@ -17,6 +18,71 @@ pub struct AdapterSearchBatch {
     pub products: Vec<Product>,
     pub observations: Vec<PriceObservation>,
     pub warnings: Vec<AppError>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AktuelBatch {
+    pub deals: Vec<AktuelDeal>,
+    pub warnings: Vec<AppError>,
+}
+
+#[async_trait]
+pub trait AktuelSourceAdapter: Send + Sync {
+    fn source_id(&self) -> &'static str;
+
+    async fn fetch_weekly_deals(
+        &self,
+        cancel: CancellationToken,
+    ) -> Result<AktuelBatch, AppError>;
+}
+
+/// Birden fazla haftalik aktuel adaptorunu kismi basari destegiyle paralel sorgular.
+pub async fn fetch_aktuel_partial(
+    adapters: &[Arc<dyn AktuelSourceAdapter>],
+    cancel: CancellationToken,
+) -> (AktuelBatch, usize) {
+    let futures_vec = adapters.iter().map(|adapter| {
+        let adapter = Arc::clone(adapter);
+        let child_cancel = cancel.child_token();
+
+        async move {
+            let source_id = adapter.source_id();
+            let result = tokio::time::timeout(
+                Duration::from_secs(ADAPTER_REQUEST_TIMEOUT_SECS),
+                adapter.fetch_weekly_deals(child_cancel),
+            )
+            .await;
+
+            match result {
+                Ok(inner) => inner,
+                Err(_) => Err(AppError::new(
+                    crate::error::ErrorCode::NetTimeout,
+                    format!(
+                        "{source_id} aktüel isteği {ADAPTER_REQUEST_TIMEOUT_SECS} sn içinde yanıt vermedi"
+                    ),
+                    true,
+                )
+                .with_source(source_id)),
+            }
+        }
+    });
+
+    let results = join_all(futures_vec).await;
+    let mut merged = AktuelBatch::default();
+    let mut succeeded = 0_usize;
+
+    for res in results {
+        match res {
+            Ok(batch) => {
+                succeeded += 1;
+                merged.deals.extend(batch.deals);
+                merged.warnings.extend(batch.warnings);
+            }
+            Err(err) => merged.warnings.push(err),
+        }
+    }
+
+    (merged, succeeded)
 }
 
 #[async_trait]

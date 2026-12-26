@@ -4,6 +4,7 @@ use crate::domain::models::{
 };
 use crate::domain::normalizer::fold_turkish_ascii;
 use crate::error::{AppError, ErrorCode};
+use crate::services::aktuel::AktuelService;
 use crate::storage::sqlite::is_cache_fresh;
 use crate::storage::StorageRepository;
 use chrono::{Duration, SecondsFormat, Utc};
@@ -17,6 +18,7 @@ pub const STORE_CACHE_TTL_HOURS: i64 = 24;
 pub struct SearchService {
     repo: Arc<dyn StorageRepository>,
     adapters: Vec<Arc<dyn MarketSourceAdapter>>,
+    aktuel: Option<Arc<AktuelService>>,
     active_cancel: Mutex<Option<CancellationToken>>,
 }
 
@@ -28,8 +30,14 @@ impl SearchService {
         Self {
             repo,
             adapters,
+            aktuel: None,
             active_cancel: Mutex::new(None),
         }
+    }
+
+    pub fn with_aktuel(mut self, aktuel: Arc<AktuelService>) -> Self {
+        self.aktuel = Some(aktuel);
+        self
     }
 
     pub fn cancel_active_search(&self) {
@@ -137,10 +145,13 @@ impl SearchService {
         if !force_refresh {
             if let Some(entry) = cached_entry.as_ref() {
                 if is_cache_fresh(entry, now) {
-                    let products = self
+                    let mut products = self
                         .repo
                         .get_latest_offers_for_products(&entry.result_product_keys, &profile.id)
                         .await?;
+                    if let Some(aktuel) = &self.aktuel {
+                        aktuel.attach_badges_to_products(&mut products).await;
+                    }
                     let warnings: Vec<AppError> = entry
                         .partial_errors_json
                         .as_deref()
@@ -249,10 +260,13 @@ impl SearchService {
         };
         self.repo.put_search_cache(&cache_entry).await?;
 
-        let products = self
+        let mut products = self
             .repo
             .get_latest_offers_for_products(&product_keys, &profile.id)
             .await?;
+        if let Some(aktuel) = &self.aktuel {
+            aktuel.attach_badges_to_products(&mut products).await;
+        }
 
         let _ = self
             .repo
@@ -285,11 +299,14 @@ impl SearchService {
         warnings: Vec<AppError>,
     ) -> Result<SearchResponse, AppError> {
         if let Some(entry) = cached_entry {
-            let products = self
+            let mut products = self
                 .repo
                 .get_latest_offers_for_products(&entry.result_product_keys, &profile.id)
                 .await?;
             if !products.is_empty() {
+                if let Some(aktuel) = &self.aktuel {
+                    aktuel.attach_badges_to_products(&mut products).await;
+                }
                 return Ok(SearchResponse {
                     query: raw_query.to_string(),
                     normalized_query: normalized_query.to_string(),
@@ -303,11 +320,14 @@ impl SearchService {
             }
         }
 
-        let local_fts = self
+        let mut local_fts = self
             .repo
             .search_local_products_fts(normalized_query, &profile.id, 24)
             .await?;
         if !local_fts.is_empty() {
+            if let Some(aktuel) = &self.aktuel {
+                aktuel.attach_badges_to_products(&mut local_fts).await;
+            }
             return Ok(SearchResponse {
                 query: raw_query.to_string(),
                 normalized_query: normalized_query.to_string(),
