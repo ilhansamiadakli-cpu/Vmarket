@@ -4,17 +4,21 @@ pub mod error;
 pub mod services;
 pub mod storage;
 
+use adapters::bim_aktuel::BimAktuelAdapter;
 use adapters::marketfiyati::MarketFiyatiAdapter;
-use adapters::MarketSourceAdapter;
+use adapters::{AktuelSourceAdapter, MarketSourceAdapter};
 use chrono::{SecondsFormat, Utc};
 use domain::history::analyze_price_history;
 use domain::models::{
-    InteractionKind, LocationProfile, LocationProfileInput, PriceHistorySummary, SearchResponse,
-    TopQueryItem,
+    AktuelRefreshSummary, BasketItem, BasketItemView, BasketOptimizationResult, InteractionKind,
+    LocationProfile, LocationProfileInput, OptimizerSettings, OptimizerSettingsInput,
+    PriceHistorySummary, SearchResponse, TopQueryItem, UpdateBasketItemInput,
 };
 use domain::normalizer::fold_turkish_ascii;
 use error::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
+use services::aktuel::AktuelService;
+use services::basket::BasketService;
 use services::search::SearchService;
 use std::sync::Arc;
 use storage::sqlite::SqliteRepository;
@@ -31,6 +35,8 @@ pub struct HealthStatus {
 pub struct AppState {
     pub repo: Arc<dyn StorageRepository>,
     pub search: Arc<SearchService>,
+    pub basket: Arc<BasketService>,
+    pub aktuel: Arc<AktuelService>,
 }
 
 fn now_utc_iso() -> String {
@@ -185,6 +191,80 @@ async fn get_product_price_history(
     Ok(analyze_price_history(&product_key, window_days, points))
 }
 
+#[tauri::command]
+async fn list_basket_items(state: State<'_, AppState>) -> Result<Vec<BasketItemView>, AppError> {
+    state.basket.list_items().await
+}
+
+#[tauri::command]
+async fn add_basket_item(
+    product_key: String,
+    quantity: Option<u32>,
+    note: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<BasketItem, AppError> {
+    state
+        .basket
+        .add_item(&product_key, quantity.unwrap_or(1), note.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn update_basket_item(
+    input: UpdateBasketItemInput,
+    state: State<'_, AppState>,
+) -> Result<BasketItem, AppError> {
+    state.basket.update_item(input).await
+}
+
+#[tauri::command]
+async fn remove_basket_item(
+    item_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    state.basket.remove_item(&item_id).await
+}
+
+#[tauri::command]
+async fn clear_checked_basket_items(state: State<'_, AppState>) -> Result<usize, AppError> {
+    state.basket.clear_checked().await
+}
+
+#[tauri::command]
+async fn get_optimizer_settings(state: State<'_, AppState>) -> Result<OptimizerSettings, AppError> {
+    state.basket.get_settings().await
+}
+
+#[tauri::command]
+async fn save_optimizer_settings(
+    input: OptimizerSettingsInput,
+    state: State<'_, AppState>,
+) -> Result<OptimizerSettings, AppError> {
+    state.basket.save_settings(input).await
+}
+
+#[tauri::command]
+async fn optimize_basket(
+    state: State<'_, AppState>,
+) -> Result<BasketOptimizationResult, AppError> {
+    state.basket.optimize().await
+}
+
+#[tauri::command]
+async fn refresh_basket_prices(
+    state: State<'_, AppState>,
+) -> Result<BasketOptimizationResult, AppError> {
+    state.basket.refresh_prices().await
+}
+
+#[tauri::command]
+async fn refresh_aktuel_deals(
+    force: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<AktuelRefreshSummary, AppError> {
+    state.aktuel.refresh_if_needed(force.unwrap_or(false)).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -198,12 +278,28 @@ pub fn run() {
                     .map_err(|err| std::io::Error::other(err.message))?,
             );
 
+            let bim_aktuel = BimAktuelAdapter::new()
+                .map_err(|err| std::io::Error::other(err.message))?;
+            let aktuel_adapters: Vec<Arc<dyn AktuelSourceAdapter>> = vec![Arc::new(bim_aktuel)];
+            let aktuel = Arc::new(AktuelService::new(Arc::clone(&repo), aktuel_adapters));
+
             let marketfiyati = MarketFiyatiAdapter::new()
                 .map_err(|err| std::io::Error::other(err.message))?;
             let adapters: Vec<Arc<dyn MarketSourceAdapter>> = vec![Arc::new(marketfiyati)];
-            let search = Arc::new(SearchService::new(Arc::clone(&repo), adapters));
+            let search = Arc::new(
+                SearchService::new(Arc::clone(&repo), adapters).with_aktuel(Arc::clone(&aktuel)),
+            );
+            let basket = Arc::new(
+                BasketService::new(Arc::clone(&repo), Arc::clone(&search))
+                    .with_aktuel(Arc::clone(&aktuel)),
+            );
 
-            app.manage(AppState { repo, search });
+            app.manage(AppState {
+                repo,
+                search,
+                basket,
+                aktuel,
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -216,7 +312,17 @@ pub fn run() {
             cancel_search,
             get_top_queries,
             record_product_view,
-            get_product_price_history
+            get_product_price_history,
+            list_basket_items,
+            add_basket_item,
+            update_basket_item,
+            remove_basket_item,
+            clear_checked_basket_items,
+            get_optimizer_settings,
+            save_optimizer_settings,
+            optimize_basket,
+            refresh_basket_prices,
+            refresh_aktuel_deals
         ])
         .run(tauri::generate_context!())
         .expect("Tauri uygulamasi baslatilamadi");
