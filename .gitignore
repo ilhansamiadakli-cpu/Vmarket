@@ -1,0 +1,83 @@
+# ==========================================
+# Vmarket — Tauri v2 + Rust + Android + Web
+# ==========================================
+
+# --- macOS & Editör ---
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+*.swp
+*.swo
+*~
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# --- Ortam Değişkenleri ve Gizli Anahtarlar ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# --- Rust & Tauri v2 ---
+/src-tauri/target/
+/target/
+**/*.rs.bk
+*.pdb
+/src-tauri/gen/schemas/*.json
+# Not: Cargo.lock uygulama reposunda tutarlı derleme için GİT'TE TUTULUR.
+
+# --- Android Derleme ve İmzalama Dosyaları ---
+/src-tauri/gen/android/app/build/
+/src-tauri/gen/android/.gradle/
+/src-tauri/gen/android/build/
+/src-tauri/gen/android/local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.keystore
+*.jks
+key.properties
+proguard-rules-local.pro
+
+# --- Node / pnpm / Frontend Build ---
+node_modules/
+dist/
+build/
+.svelte-kit/
+.vite/
+.turbo/
+.cache/
+*.tsbuildinfo
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+
+# --- Yerel Veritabanı (SQLite / libSQL) ---
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
+/data/local/
+
+# --- Test Çıktıları ve Loglar ---
+coverage/
+test-results/
+playwright-report/
+*.log
+logs/
+
+# --- Antigravity / Ajan Geçici Dosyaları ---
+# GEMINI.md, .agents/rules/ ve .agents/skills/ GİT'TE TUTULUR.
+.agents/tmp/
+.agents/cache/
+.agents/logs/
