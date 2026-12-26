@@ -482,3 +482,74 @@ pub enum InteractionKind {
     Search,
     View,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncConfigInput {
+    pub database_url: String,
+    pub auth_token: Option<String>,
+    pub clear_config: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatus {
+    pub configured: bool,
+    pub database_url_masked: Option<String>,
+    pub last_synced_at: Option<String>,
+    pub last_error_code: Option<String>,
+    pub last_error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncReport {
+    pub pushed_rows: usize,
+    pub pulled_rows: usize,
+    pub synced_at: String,
+    pub status: SyncStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStateRecord {
+    pub last_pushed_at: Option<String>,
+    pub last_pulled_at: Option<String>,
+    pub last_synced_at: Option<String>,
+    pub last_error_code: Option<String>,
+    pub last_error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncTombstone {
+    pub entity_type: String,
+    pub entity_id: String,
+    pub deleted_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncChangeSet {
+    pub location_profiles: Vec<LocationProfile>,
+    pub stores: Vec<Store>,
+    pub products: Vec<Product>,
+    pub basket_items: Vec<BasketItem>,
+    pub top_queries: Vec<TopQueryItem>,
+    pub optimizer_settings: Option<OptimizerSettings>,
+    pub price_history: Vec<PriceHistoryPoint>,
+    pub tombstones: Vec<SyncTombstone>,
+}
+
+impl SyncChangeSet {
+    pub fn total_rows(&self) -> usize {
+        self.location_profiles.len()
+            + self.stores.len()
+            + self.products.len()
+            + self.basket_items.len()
+            + self.top_queries.len()
+            + usize::from(self.optimizer_settings.is_some())
+            + self.price_history.len()
+            + self.tombstones.len()
+    }
+}

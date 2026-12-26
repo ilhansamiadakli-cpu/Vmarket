@@ -12,7 +12,8 @@ use domain::history::analyze_price_history;
 use domain::models::{
     AktuelRefreshSummary, BasketItem, BasketItemView, BasketOptimizationResult, InteractionKind,
     LocationProfile, LocationProfileInput, OptimizerSettings, OptimizerSettingsInput,
-    PriceHistorySummary, SearchResponse, TopQueryItem, UpdateBasketItemInput,
+    PriceHistorySummary, SearchResponse, SyncConfigInput, SyncReport, SyncStatus, TopQueryItem,
+    UpdateBasketItemInput,
 };
 use domain::normalizer::fold_turkish_ascii;
 use error::{AppError, ErrorCode};
@@ -20,10 +21,12 @@ use serde::{Deserialize, Serialize};
 use services::aktuel::AktuelService;
 use services::basket::BasketService;
 use services::search::SearchService;
+use services::sync::SyncService;
 use std::sync::Arc;
 use storage::sqlite::SqliteRepository;
 use storage::StorageRepository;
 use tauri::{Manager, State};
+use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -37,6 +40,7 @@ pub struct AppState {
     pub search: Arc<SearchService>,
     pub basket: Arc<BasketService>,
     pub aktuel: Arc<AktuelService>,
+    pub sync: Arc<SyncService>,
 }
 
 fn now_utc_iso() -> String {
@@ -265,6 +269,24 @@ async fn refresh_aktuel_deals(
     state.aktuel.refresh_if_needed(force.unwrap_or(false)).await
 }
 
+#[tauri::command]
+async fn get_sync_status(state: State<'_, AppState>) -> Result<SyncStatus, AppError> {
+    state.sync.get_status().await
+}
+
+#[tauri::command]
+async fn save_sync_config(
+    input: SyncConfigInput,
+    state: State<'_, AppState>,
+) -> Result<SyncStatus, AppError> {
+    state.sync.save_config(input).await
+}
+
+#[tauri::command]
+async fn trigger_sync(state: State<'_, AppState>) -> Result<SyncReport, AppError> {
+    state.sync.sync_now(CancellationToken::new()).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -293,12 +315,17 @@ pub fn run() {
                 BasketService::new(Arc::clone(&repo), Arc::clone(&search))
                     .with_aktuel(Arc::clone(&aktuel)),
             );
+            let sync = Arc::new(
+                SyncService::new(Arc::clone(&repo), &app_data_dir)
+                    .map_err(|err| std::io::Error::other(err.message))?,
+            );
 
             app.manage(AppState {
                 repo,
                 search,
                 basket,
                 aktuel,
+                sync,
             });
             Ok(())
         })
@@ -322,7 +349,10 @@ pub fn run() {
             save_optimizer_settings,
             optimize_basket,
             refresh_basket_prices,
-            refresh_aktuel_deals
+            refresh_aktuel_deals,
+            get_sync_status,
+            save_sync_config,
+            trigger_sync
         ])
         .run(tauri::generate_context!())
         .expect("Tauri uygulamasi baslatilamadi");

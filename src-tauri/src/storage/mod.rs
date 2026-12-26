@@ -3,7 +3,7 @@ pub mod sqlite;
 use crate::domain::models::{
     AktuelDeal, AktuelSyncState, BasketItem, BasketItemView, DeltaWriteSummary, InteractionKind,
     LocationProfile, OptimizerSettings, PriceHistoryPoint, PriceObservation, Product,
-    ProductWithOffers, SearchCacheEntry, Store, TopQueryItem,
+    ProductWithOffers, SearchCacheEntry, Store, SyncChangeSet, SyncStateRecord, TopQueryItem,
 };
 use crate::error::AppError;
 use async_trait::async_trait;
@@ -121,4 +121,13 @@ pub trait StorageRepository: Send + Sync {
         source_adapter: &str,
     ) -> Result<Option<AktuelSyncState>, AppError>;
     async fn put_aktuel_sync_state(&self, state: &AktuelSyncState) -> Result<(), AppError>;
+
+    // Cihazlar Arasi Senkronizasyon (Turso HTTP /v2/pipeline)
+    async fn get_sync_state(&self) -> Result<SyncStateRecord, AppError>;
+    async fn put_sync_state(&self, state: &SyncStateRecord) -> Result<(), AppError>;
+    async fn collect_sync_changes_since(
+        &self,
+        since_iso: Option<&str>,
+    ) -> Result<SyncChangeSet, AppError>;
+    async fn apply_remote_sync_changes(&self, changes: &SyncChangeSet) -> Result<usize, AppError>;
 }
