@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Market Radar varsayilan pencere ve cekirdek izinleri",
+  "windows": ["main"],
+  "platforms": ["macOS", "android"],
+  "permissions": [
+    "core:default"
+  ]
+}
