@@ -1,5 +1,6 @@
 pub mod domain;
 pub mod error;
+pub mod storage;
 
 use error::AppError;
 use serde::{Deserialize, Serialize};
