@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MarketRadarApi } from "../ipc";
 import { MarketRadarStore } from "../store";
-import type { LocationProfile, ProductWithOffers, SearchResponse } from "../types";
+import type {
+  BasketItem,
+  BasketItemView,
+  BasketOptimizationResult,
+  LocationProfile,
+  OptimizerSettings,
+  ProductWithOffers,
+  SearchResponse,
+} from "../types";
 
 const sampleProfile: LocationProfile = {
   id: "loc-of",
@@ -82,6 +90,83 @@ function makeApi(overrides?: Partial<MarketRadarApi>): MarketRadarApi {
       isFakeDiscount: false,
       points: [],
     })),
+    listBasketItems: vi.fn(async (): Promise<BasketItemView[]> => []),
+    addBasketItem: vi.fn(
+      async (productKey: string, quantity = 1, note = null): Promise<BasketItem> => ({
+        id: "b-1",
+        productKey,
+        quantity,
+        note,
+        isChecked: false,
+        sortOrder: 0,
+        createdAt: "2026-12-26T19:00:00Z",
+        updatedAt: "2026-12-26T19:00:00Z",
+      }),
+    ),
+    updateBasketItem: vi.fn(
+      async (input): Promise<BasketItem> => ({
+        id: input.itemId,
+        productKey: "src:marketfiyati:0B9I",
+        quantity: input.quantity ?? 1,
+        note: input.clearNote ? null : (input.note ?? null),
+        isChecked: input.isChecked ?? false,
+        sortOrder: 0,
+        createdAt: "2026-12-26T19:00:00Z",
+        updatedAt: "2026-12-26T19:00:00Z",
+      }),
+    ),
+    removeBasketItem: vi.fn(async () => undefined),
+    clearCheckedBasketItems: vi.fn(async () => 0),
+    getOptimizerSettings: vi.fn(
+      async (): Promise<OptimizerSettings> => ({
+        maxStores: 2,
+        minSavingsTry: 50,
+        updatedAt: "2026-12-26T19:00:00Z",
+      }),
+    ),
+    saveOptimizerSettings: vi.fn(
+      async (input): Promise<OptimizerSettings> => ({
+        maxStores: input.maxStores,
+        minSavingsTry: input.minSavingsTry,
+        updatedAt: "2026-12-26T19:00:00Z",
+      }),
+    ),
+    optimizeBasket: vi.fn(
+      async (): Promise<BasketOptimizationResult> => ({
+        locationProfileId: "loc-of",
+        settings: { maxStores: 2, minSavingsTry: 50, updatedAt: "2026-12-26T19:00:00Z" },
+        recommendedMode: "SINGLE",
+        recommendationSummary: "Tek market: BİM (419,00 ₺)",
+        recommendationReason: "Yeterli tasarruf yok",
+        savingsTry: 0,
+        commonItemsSavingsTry: null,
+        bestSingleStore: null,
+        singleStorePlans: [],
+        bestSplitPlan: null,
+        warnings: [],
+      }),
+    ),
+    refreshBasketPrices: vi.fn(
+      async (): Promise<BasketOptimizationResult> => ({
+        locationProfileId: "loc-of",
+        settings: { maxStores: 2, minSavingsTry: 50, updatedAt: "2026-12-26T19:00:00Z" },
+        recommendedMode: "SINGLE",
+        recommendationSummary: "Tek market: BİM (419,00 ₺)",
+        recommendationReason: "Yeterli tasarruf yok",
+        savingsTry: 0,
+        commonItemsSavingsTry: null,
+        bestSingleStore: null,
+        singleStorePlans: [],
+        bestSplitPlan: null,
+        warnings: [],
+      }),
+    ),
+    refreshAktuelDeals: vi.fn(async () => ({
+      fetchedCount: 0,
+      cachedCount: 0,
+      fromCache: true,
+      warnings: [],
+    })),
     ...overrides,
   };
 }
@@ -146,5 +231,38 @@ describe("MarketRadarStore", () => {
     expect(state.products).toHaveLength(1);
     expect(state.errorBanner?.code).toBe("NET_OFFLINE");
     expect(state.errorBanner?.retryable).toBe(true);
+  });
+
+  it("defaults sort mode to UNIT_PRICE_ASC and updates basket + optimization on add", async () => {
+    const basketView: BasketItemView = {
+      item: {
+        id: "b-1",
+        productKey: sampleProduct.product.productKey,
+        quantity: 1,
+        note: null,
+        isChecked: false,
+        sortOrder: 0,
+        createdAt: "2026-12-26T19:00:00Z",
+        updatedAt: "2026-12-26T19:00:00Z",
+      },
+      product: sampleProduct.product,
+      offers: sampleProduct.offers,
+      aktuelBadges: [],
+    };
+    const api = makeApi({
+      listBasketItems: vi.fn(async () => [basketView]),
+    });
+    const store = new MarketRadarStore(api, { debounceMs: 5 });
+    expect(store.getState().sortMode).toBe("UNIT_PRICE_ASC");
+
+    await store.bootstrap();
+    await store.addToBasket(sampleProduct.product.productKey, 1);
+
+    expect(api.addBasketItem).toHaveBeenCalledWith(sampleProduct.product.productKey, 1, null);
+    expect(api.optimizeBasket).toHaveBeenCalled();
+    expect(store.getState().basketItems).toHaveLength(1);
+
+    await store.selectProfile("loc-of");
+    expect(api.optimizeBasket).toHaveBeenCalledTimes(3);
   });
 });

@@ -2,11 +2,18 @@ import { getErrorLabelTr, isAppError } from "./errors";
 import type { AppError } from "./errors";
 import type { HealthStatus, MarketRadarApi } from "./ipc";
 import type {
+  ActiveTab,
+  BasketItemView,
+  BasketOptimizationResult,
   LocationProfile,
   LocationProfileInput,
+  OptimizerSettings,
+  OptimizerSettingsInput,
   PriceHistorySummary,
   ProductWithOffers,
+  SearchSortMode,
   TopQueryItem,
+  UpdateBasketItemInput,
 } from "./types";
 
 export interface MarketRadarState {
@@ -16,12 +23,20 @@ export interface MarketRadarState {
   profiles: LocationProfile[];
   activeProfile: LocationProfile | null;
   topQueries: TopQueryItem[];
+  activeTab: ActiveTab;
+  sortMode: SearchSortMode;
   query: string;
   normalizedQuery: string;
   products: ProductWithOffers[];
   selectedProductKey: string | null;
   selectedHistory: PriceHistorySummary | null;
   historyLoading: boolean;
+  basketItems: BasketItemView[];
+  optimizerSettings: OptimizerSettings;
+  optimization: BasketOptimizationResult | null;
+  isOptimizing: boolean;
+  isRefreshingBasket: boolean;
+  isRefreshingAktuel: boolean;
   isSearching: boolean;
   isBootstrapping: boolean;
   fromCache: boolean;
@@ -58,12 +73,24 @@ export function createInitialState(isWebPreview: boolean): MarketRadarState {
     profiles: [],
     activeProfile: null,
     topQueries: [],
+    activeTab: "search",
+    sortMode: "UNIT_PRICE_ASC",
     query: "",
     normalizedQuery: "",
     products: [],
     selectedProductKey: null,
     selectedHistory: null,
     historyLoading: false,
+    basketItems: [],
+    optimizerSettings: {
+      maxStores: 2,
+      minSavingsTry: 50,
+      updatedAt: "",
+    },
+    optimization: null,
+    isOptimizing: false,
+    isRefreshingBasket: false,
+    isRefreshingAktuel: false,
     isSearching: false,
     isBootstrapping: false,
     fromCache: false,
@@ -117,25 +144,54 @@ export class MarketRadarStore {
 
     this.emit({ isBootstrapping: true, errorBanner: null });
     try {
-      const [health, profiles, topQueries] = await Promise.all([
-        this.api.healthCheck(),
-        this.api.listLocationProfiles(),
-        this.api.getTopQueries(20),
-      ]);
+      const [health, profiles, topQueries, basketItems, optimizerSettings] =
+        await Promise.all([
+          this.api.healthCheck(),
+          this.api.listLocationProfiles(),
+          this.api.getTopQueries(20),
+          this.api.listBasketItems().catch(() => [] as BasketItemView[]),
+          this.api.getOptimizerSettings().catch(
+            () =>
+              ({
+                maxStores: 2,
+                minSavingsTry: 50,
+                updatedAt: "",
+              }) satisfies OptimizerSettings,
+          ),
+        ]);
       const activeProfile = profiles.find((p) => p.isActive) ?? profiles[0] ?? null;
       this.emit({
         health,
         profiles,
         activeProfile,
         topQueries,
+        basketItems,
+        optimizerSettings,
         isBootstrapping: false,
       });
+
+      // Haftalik aktuel yenileme arka planda ve sessiz (UI bloklamaz)
+      void this.refreshAktuel(false);
+      if (activeProfile && basketItems.length > 0) {
+        void this.optimizeBasket();
+      }
     } catch (err) {
       this.emit({
         isBootstrapping: false,
         errorBanner: toBanner(err),
       });
     }
+  }
+
+  setActiveTab(tab: ActiveTab): void {
+    this.emit({ activeTab: tab });
+    if (tab === "basket" && !this.state.isWebPreview && this.state.basketItems.length > 0) {
+      void this.optimizeBasket();
+    }
+  }
+
+  setSortMode(mode: SearchSortMode): void {
+    this.emit({ sortMode: mode });
   }
 
   async saveProfile(input: LocationProfileInput): Promise<LocationProfile | null> {
@@ -150,6 +206,7 @@ export class MarketRadarStore {
       if (this.state.query.trim().length >= 2) {
         await this.executeSearch(this.state.query, false);
       }
+      await this.refreshBasketAndOptimize();
       return saved;
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
@@ -168,6 +225,7 @@ export class MarketRadarStore {
       if (this.state.query.trim().length >= 2) {
         await this.executeSearch(this.state.query, false);
       }
+      await this.refreshBasketAndOptimize();
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
     }
@@ -305,6 +363,133 @@ export class MarketRadarStore {
       this.emit({ topQueries });
     } catch {
       // İlk 20 yenilemesi ikincildir; mevcut veriyi silmez.
+    }
+  }
+
+  async addToBasket(
+    productKey: string,
+    quantity = 1,
+    note?: string | null,
+  ): Promise<void> {
+    if (this.state.isWebPreview) {
+      return;
+    }
+    try {
+      await this.api.addBasketItem(productKey, quantity, note ?? null);
+      await this.refreshBasketAndOptimize();
+    } catch (err) {
+      this.emit({ errorBanner: toBanner(err) });
+    }
+  }
+
+  async updateBasketItem(input: UpdateBasketItemInput): Promise<void> {
+    if (this.state.isWebPreview) {
+      return;
+    }
+    try {
+      await this.api.updateBasketItem(input);
+      await this.refreshBasketAndOptimize();
+    } catch (err) {
+      this.emit({ errorBanner: toBanner(err) });
+    }
+  }
+
+  async removeBasketItem(itemId: string): Promise<void> {
+    if (this.state.isWebPreview) {
+      return;
+    }
+    try {
+      await this.api.removeBasketItem(itemId);
+      await this.refreshBasketAndOptimize();
+    } catch (err) {
+      this.emit({ errorBanner: toBanner(err) });
+    }
+  }
+
+  async clearCheckedBasketItems(): Promise<void> {
+    if (this.state.isWebPreview) {
+      return;
+    }
+    try {
+      await this.api.clearCheckedBasketItems();
+      await this.refreshBasketAndOptimize();
+    } catch (err) {
+      this.emit({ errorBanner: toBanner(err) });
+    }
+  }
+
+  async saveOptimizerSettings(input: OptimizerSettingsInput): Promise<void> {
+    if (this.state.isWebPreview) {
+      return;
+    }
+    try {
+      const optimizerSettings = await this.api.saveOptimizerSettings(input);
+      this.emit({ optimizerSettings, errorBanner: null });
+      if (this.state.basketItems.length > 0 && this.state.activeProfile) {
+        await this.optimizeBasket();
+      }
+    } catch (err) {
+      this.emit({ errorBanner: toBanner(err) });
+    }
+  }
+
+  async optimizeBasket(): Promise<void> {
+    if (this.state.isWebPreview) {
+      return;
+    }
+    if (!this.state.activeProfile) {
+      this.emit({ optimization: null, isOptimizing: false });
+      return;
+    }
+    this.emit({ isOptimizing: true });
+    try {
+      const optimization = await this.api.optimizeBasket();
+      this.emit({ optimization, isOptimizing: false });
+    } catch (err) {
+      this.emit({ isOptimizing: false, errorBanner: toBanner(err) });
+    }
+  }
+
+  async refreshBasketPrices(): Promise<void> {
+    if (this.state.isWebPreview || this.state.isRefreshingBasket) {
+      return;
+    }
+    this.emit({ isRefreshingBasket: true, errorBanner: null });
+    try {
+      const optimization = await this.api.refreshBasketPrices();
+      const basketItems = await this.api.listBasketItems();
+      this.emit({ basketItems, optimization, isRefreshingBasket: false });
+    } catch (err) {
+      this.emit({ isRefreshingBasket: false, errorBanner: toBanner(err) });
+    }
+  }
+
+  async refreshAktuel(force = false): Promise<void> {
+    if (this.state.isWebPreview || this.state.isRefreshingAktuel) {
+      return;
+    }
+    this.emit({ isRefreshingAktuel: true });
+    try {
+      await this.api.refreshAktuelDeals(force);
+      this.emit({ isRefreshingAktuel: false });
+    } catch {
+      // Aktuel yenilemesi ikincildir; hata banner'iyla aramayi bolmez.
+      this.emit({ isRefreshingAktuel: false });
+    }
+  }
+
+  private async refreshBasketAndOptimize(): Promise<void> {
+    try {
+      const basketItems = await this.api.listBasketItems();
+      this.emit({ basketItems });
+      if (this.state.activeProfile && basketItems.length > 0) {
+        const optimization = await this.api.optimizeBasket();
+        this.emit({ optimization });
+      } else {
+        this.emit({ optimization: null });
+      }
+    } catch (err) {
+      this.emit({ errorBanner: toBanner(err) });
     }
   }
 

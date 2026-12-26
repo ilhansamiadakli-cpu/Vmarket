@@ -3,6 +3,9 @@ import type { AppError } from "./errors";
 export type MarketChain = "A101" | "BIM" | "SOK" | "MIGROS";
 export type UnitType = "GRAM" | "MILLILITER" | "PIECE" | "UNKNOWN";
 export type UnitPriceBasis = "KG" | "L" | "PIECE";
+export type SearchSortMode = "UNIT_PRICE_ASC" | "PACK_PRICE_ASC" | "RELEVANCE";
+export type ActiveTab = "search" | "basket";
+export type RecommendedMode = "SINGLE" | "SPLIT";
 
 export interface LocationProfile {
   id: string;
@@ -57,9 +60,141 @@ export interface StoreOffer {
   sourceAdapter: string;
 }
 
+export interface AktuelBadge {
+  id: string;
+  chain: MarketChain;
+  title: string;
+  promoPriceTry: number;
+  unitPriceTry: number | null;
+  unitPriceBasis: UnitPriceBasis | null;
+  validFrom: string;
+  dateLabel: string;
+  badgeLabel: string;
+}
+
 export interface ProductWithOffers {
   product: Product;
   offers: StoreOffer[];
+  aktuelBadges?: AktuelBadge[];
+}
+
+export interface BasketItem {
+  id: string;
+  productKey: string;
+  quantity: number;
+  note: string | null;
+  isChecked: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpdateBasketItemInput {
+  itemId: string;
+  quantity?: number;
+  note?: string;
+  clearNote?: boolean;
+  isChecked?: boolean;
+}
+
+export interface BasketItemView {
+  item: BasketItem;
+  product: Product;
+  offers: StoreOffer[];
+  aktuelBadges: AktuelBadge[];
+}
+
+export interface OptimizerSettings {
+  maxStores: number;
+  minSavingsTry: number;
+  updatedAt: string;
+}
+
+export interface OptimizerSettingsInput {
+  maxStores: number;
+  minSavingsTry: number;
+}
+
+export interface OptimizedLineItem {
+  basketItemId: string;
+  requestedProductKey: string;
+  requestedTitle: string;
+  requestedNetQuantity: number | null;
+  requestedUnitType: UnitType;
+  quantity: number;
+  isChecked: boolean;
+  note: string | null;
+  chain: MarketChain;
+  storeId: string;
+  branchName: string;
+  matchedProductKey: string;
+  matchedTitle: string;
+  matchedBrand: string | null;
+  matchedNetQuantity: number | null;
+  matchedUnitType: UnitType;
+  isSubstitute: boolean;
+  packPriceTry: number;
+  lineTotalTry: number;
+  comparableCostTry: number;
+  unitPriceTry: number | null;
+  unitPriceBasis: UnitPriceBasis | null;
+  referenceUnitPriceTry: number | null;
+  unitPriceDiffTry: number | null;
+  unitPriceDiffPercent: number | null;
+}
+
+export interface MissingBasketItem {
+  basketItemId: string;
+  productKey: string;
+  title: string;
+  quantity: number;
+  isChecked: boolean;
+  reason: string;
+}
+
+export interface StoreBreakdown {
+  chain: MarketChain;
+  branchName: string | null;
+  itemCount: number;
+  uncheckedItemCount: number;
+  substituteCount: number;
+  subtotalTry: number;
+  uncheckedSubtotalTry: number;
+}
+
+export interface BasketPlan {
+  chains: MarketChain[];
+  breakdowns: StoreBreakdown[];
+  assignments: OptimizedLineItem[];
+  missingItems: MissingBasketItem[];
+  coveredCount: number;
+  totalItems: number;
+  exactCount: number;
+  substituteCount: number;
+  totalTry: number;
+  uncheckedTotalTry: number;
+  comparableTotalTry: number;
+}
+
+export interface BasketOptimizationResult {
+  locationProfileId: string;
+  settings: OptimizerSettings;
+  recommendedMode: RecommendedMode;
+  recommendationSummary: string;
+  recommendationReason: string;
+  savingsTry: number;
+  commonItemsSavingsTry: number | null;
+  bestSingleStore: BasketPlan | null;
+  singleStorePlans: BasketPlan[];
+  bestSplitPlan: BasketPlan | null;
+  warnings: AppError[];
+}
+
+export interface AktuelRefreshSummary {
+  fetchedCount: number;
+  cachedCount: number;
+  fromCache: boolean;
+  warnings: AppError[];
 }
 
 export interface PriceHistoryPoint {

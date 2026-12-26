@@ -1,10 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AktuelRefreshSummary,
+  BasketItem,
+  BasketItemView,
+  BasketOptimizationResult,
   LocationProfile,
   LocationProfileInput,
+  OptimizerSettings,
+  OptimizerSettingsInput,
   PriceHistorySummary,
   SearchResponse,
   TopQueryItem,
+  UpdateBasketItemInput,
 } from "./types";
 
 export interface HealthStatus {
@@ -26,6 +33,20 @@ export interface MarketRadarApi {
     productKey: string,
     days?: number,
   ) => Promise<PriceHistorySummary>;
+  listBasketItems: () => Promise<BasketItemView[]>;
+  addBasketItem: (
+    productKey: string,
+    quantity?: number,
+    note?: string | null,
+  ) => Promise<BasketItem>;
+  updateBasketItem: (input: UpdateBasketItemInput) => Promise<BasketItem>;
+  removeBasketItem: (itemId: string) => Promise<void>;
+  clearCheckedBasketItems: () => Promise<number>;
+  getOptimizerSettings: () => Promise<OptimizerSettings>;
+  saveOptimizerSettings: (input: OptimizerSettingsInput) => Promise<OptimizerSettings>;
+  optimizeBasket: () => Promise<BasketOptimizationResult>;
+  refreshBasketPrices: () => Promise<BasketOptimizationResult>;
+  refreshAktuelDeals: (force?: boolean) => Promise<AktuelRefreshSummary>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -54,6 +75,21 @@ export const tauriApi: MarketRadarApi = {
     invoke<void>("record_product_view", { productKey, displayLabel }),
   getProductPriceHistory: (productKey, days = 30) =>
     invoke<PriceHistorySummary>("get_product_price_history", { productKey, days }),
+  listBasketItems: () => invoke<BasketItemView[]>("list_basket_items"),
+  addBasketItem: (productKey, quantity = 1, note = null) =>
+    invoke<BasketItem>("add_basket_item", { productKey, quantity, note }),
+  updateBasketItem: (input) =>
+    invoke<BasketItem>("update_basket_item", { input }),
+  removeBasketItem: (itemId) =>
+    invoke<void>("remove_basket_item", { itemId }),
+  clearCheckedBasketItems: () => invoke<number>("clear_checked_basket_items"),
+  getOptimizerSettings: () => invoke<OptimizerSettings>("get_optimizer_settings"),
+  saveOptimizerSettings: (input) =>
+    invoke<OptimizerSettings>("save_optimizer_settings", { input }),
+  optimizeBasket: () => invoke<BasketOptimizationResult>("optimize_basket"),
+  refreshBasketPrices: () => invoke<BasketOptimizationResult>("refresh_basket_prices"),
+  refreshAktuelDeals: (force = false) =>
+    invoke<AktuelRefreshSummary>("refresh_aktuel_deals", { force }),
 };
 
 export interface RequestController {

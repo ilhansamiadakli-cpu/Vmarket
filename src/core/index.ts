@@ -14,6 +14,8 @@ export {
 } from "./ipc";
 export type { HealthStatus, MarketRadarApi, RequestController } from "./ipc";
 
+export { sortProducts } from "./sorting";
+
 export { createInitialState, MarketRadarStore } from "./store";
 export type { MarketRadarState, StoreListener } from "./store";
 
@@ -24,17 +26,32 @@ export {
   LOCATION_PRESETS,
 } from "./types";
 export type {
+  ActiveTab,
+  AktuelBadge,
+  AktuelRefreshSummary,
+  BasketItem,
+  BasketItemView,
+  BasketOptimizationResult,
+  BasketPlan,
   LocationPreset,
   LocationProfile,
   LocationProfileInput,
   MarketChain,
+  MissingBasketItem,
+  OptimizedLineItem,
+  OptimizerSettings,
+  OptimizerSettingsInput,
   PriceHistoryPoint,
   PriceHistorySummary,
   Product,
   ProductWithOffers,
+  RecommendedMode,
   SearchResponse,
+  SearchSortMode,
+  StoreBreakdown,
   StoreOffer,
   TopQueryItem,
   UnitPriceBasis,
   UnitType,
+  UpdateBasketItemInput,
 } from "./types";
