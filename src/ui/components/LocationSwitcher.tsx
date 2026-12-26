@@ -133,7 +133,13 @@ export function LocationSwitcher({
       </button>
 
       {open && (
-        <div className="location-popover" role="dialog" aria-label="Konum profilleri">
+        <>
+          <div
+            className="popover-backdrop"
+            aria-hidden="true"
+            onClick={() => setOpen(false)}
+          />
+          <div className="location-popover" role="dialog" aria-label="Konum profilleri">
           <div className="popover-head">
             <h2 className="popover-title">Konum Profilleri</h2>
             <button
@@ -250,6 +256,7 @@ export function LocationSwitcher({
             </button>
           </form>
         </div>
+        </>
       )}
     </div>
   );

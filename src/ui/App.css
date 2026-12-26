@@ -183,6 +183,10 @@ button:disabled {
   position: relative;
 }
 
+.popover-backdrop {
+  display: none;
+}
+
 .location-popover {
   position: absolute;
   right: 0;
@@ -1615,8 +1619,30 @@ button:disabled {
 
 /* Mobil Ergonomi: Altta (basparmak bolgesinde) arama cubugu ve gorunum gecisi */
 @media (max-width: 899px) {
+  .popover-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.36);
+    z-index: 45;
+  }
+
+  .location-popover {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    top: calc(56px + env(safe-area-inset-top, 0px));
+    width: auto;
+    max-width: none;
+    max-height: 75dvh;
+    overflow-y: auto;
+    z-index: 50;
+    transform-origin: top center;
+  }
+
   .app-header {
     padding-top: calc(var(--space-3) + env(safe-area-inset-top, 0px));
+    z-index: 35;
   }
 
   .desktop-nav {

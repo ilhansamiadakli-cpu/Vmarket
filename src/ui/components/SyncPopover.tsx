@@ -126,7 +126,13 @@ export function SyncPopover({
       </button>
 
       {open && (
-        <div className="location-popover" role="dialog" aria-label="Senkronizasyon ayarları">
+        <>
+          <div
+            className="popover-backdrop"
+            aria-hidden="true"
+            onClick={() => setOpen(false)}
+          />
+          <div className="location-popover" role="dialog" aria-label="Senkronizasyon ayarları">
           <div className="popover-head">
             <h2 className="popover-title">Bulut Senkronizasyonu</h2>
             <button
@@ -213,6 +219,7 @@ export function SyncPopover({
             </div>
           </form>
         </div>
+        </>
       )}
     </div>
   );
