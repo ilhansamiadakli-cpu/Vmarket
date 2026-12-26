@@ -1,8 +1,9 @@
 pub mod sqlite;
 
 use crate::domain::models::{
-    DeltaWriteSummary, InteractionKind, LocationProfile, PriceHistoryPoint, PriceObservation,
-    Product, ProductWithOffers, SearchCacheEntry, Store, TopQueryItem,
+    AktuelDeal, AktuelSyncState, BasketItem, BasketItemView, DeltaWriteSummary, InteractionKind,
+    LocationProfile, OptimizerSettings, PriceHistoryPoint, PriceObservation, Product,
+    ProductWithOffers, SearchCacheEntry, Store, TopQueryItem,
 };
 use crate::error::AppError;
 use async_trait::async_trait;
@@ -70,4 +71,54 @@ pub trait StorageRepository: Send + Sync {
         kind: InteractionKind,
     ) -> Result<(), AppError>;
     async fn get_top_queries(&self, limit: usize) -> Result<Vec<TopQueryItem>, AppError>;
+
+    // Market Defteri / Sepet
+    async fn list_basket_items(
+        &self,
+        location_profile_id: Option<&str>,
+    ) -> Result<Vec<BasketItemView>, AppError>;
+    async fn add_basket_item(
+        &self,
+        product_key: &str,
+        quantity: u32,
+        note: Option<&str>,
+    ) -> Result<BasketItem, AppError>;
+    async fn update_basket_item(
+        &self,
+        item_id: &str,
+        quantity: Option<u32>,
+        note: Option<Option<String>>,
+        is_checked: Option<bool>,
+    ) -> Result<BasketItem, AppError>;
+    async fn remove_basket_item(&self, item_id: &str) -> Result<(), AppError>;
+    async fn clear_checked_basket_items(&self) -> Result<usize, AppError>;
+
+    // Optimizasyon Ayarlari ve Muadil Aday Havuzu
+    async fn get_optimizer_settings(&self) -> Result<OptimizerSettings, AppError>;
+    async fn save_optimizer_settings(
+        &self,
+        settings: OptimizerSettings,
+    ) -> Result<OptimizerSettings, AppError>;
+    async fn get_profile_catalog_offers(
+        &self,
+        location_profile_id: &str,
+        categories: &[String],
+        product_keys: &[String],
+    ) -> Result<Vec<ProductWithOffers>, AppError>;
+
+    // Haftalik Aktuel Firsatlar
+    async fn upsert_aktuel_deals(
+        &self,
+        source_adapter: &str,
+        deals: &[AktuelDeal],
+    ) -> Result<usize, AppError>;
+    async fn list_active_aktuel_deals(
+        &self,
+        as_of_date: &str,
+    ) -> Result<Vec<AktuelDeal>, AppError>;
+    async fn get_aktuel_sync_state(
+        &self,
+        source_adapter: &str,
+    ) -> Result<Option<AktuelSyncState>, AppError>;
+    async fn put_aktuel_sync_state(&self, state: &AktuelSyncState) -> Result<(), AppError>;
 }

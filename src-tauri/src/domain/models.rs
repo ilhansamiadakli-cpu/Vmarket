@@ -183,9 +183,208 @@ pub struct StoreOffer {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct AktuelBadge {
+    pub id: String,
+    pub chain: MarketChain,
+    pub title: String,
+    pub promo_price_try: f64,
+    pub unit_price_try: Option<f64>,
+    pub unit_price_basis: Option<UnitPriceBasis>,
+    pub valid_from: String,
+    pub date_label: String,
+    pub badge_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct ProductWithOffers {
     pub product: Product,
     pub offers: Vec<StoreOffer>,
+    #[serde(default)]
+    pub aktuel_badges: Vec<AktuelBadge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BasketItem {
+    pub id: String,
+    pub product_key: String,
+    pub quantity: u32,
+    pub note: Option<String>,
+    pub is_checked: bool,
+    pub sort_order: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateBasketItemInput {
+    pub item_id: String,
+    pub quantity: Option<u32>,
+    pub note: Option<String>,
+    pub clear_note: Option<bool>,
+    pub is_checked: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BasketItemView {
+    pub item: BasketItem,
+    pub product: Product,
+    pub offers: Vec<StoreOffer>,
+    #[serde(default)]
+    pub aktuel_badges: Vec<AktuelBadge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizerSettings {
+    pub max_stores: u32,
+    pub min_savings_try: f64,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizerSettingsInput {
+    pub max_stores: u32,
+    pub min_savings_try: f64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RecommendedMode {
+    Single,
+    Split,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizedLineItem {
+    pub basket_item_id: String,
+    pub requested_product_key: String,
+    pub requested_title: String,
+    pub requested_net_quantity: Option<f64>,
+    pub requested_unit_type: UnitType,
+    pub quantity: u32,
+    pub is_checked: bool,
+    pub note: Option<String>,
+    pub chain: MarketChain,
+    pub store_id: String,
+    pub branch_name: String,
+    pub matched_product_key: String,
+    pub matched_title: String,
+    pub matched_brand: Option<String>,
+    pub matched_net_quantity: Option<f64>,
+    pub matched_unit_type: UnitType,
+    pub is_substitute: bool,
+    pub pack_price_try: f64,
+    pub line_total_try: f64,
+    pub comparable_cost_try: f64,
+    pub unit_price_try: Option<f64>,
+    pub unit_price_basis: Option<UnitPriceBasis>,
+    pub reference_unit_price_try: Option<f64>,
+    pub unit_price_diff_try: Option<f64>,
+    pub unit_price_diff_percent: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingBasketItem {
+    pub basket_item_id: String,
+    pub product_key: String,
+    pub title: String,
+    pub quantity: u32,
+    pub is_checked: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreBreakdown {
+    pub chain: MarketChain,
+    pub branch_name: Option<String>,
+    pub item_count: usize,
+    pub unchecked_item_count: usize,
+    pub substitute_count: usize,
+    pub subtotal_try: f64,
+    pub unchecked_subtotal_try: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BasketPlan {
+    pub chains: Vec<MarketChain>,
+    pub breakdowns: Vec<StoreBreakdown>,
+    pub assignments: Vec<OptimizedLineItem>,
+    pub missing_items: Vec<MissingBasketItem>,
+    pub covered_count: usize,
+    pub total_items: usize,
+    pub exact_count: usize,
+    pub substitute_count: usize,
+    pub total_try: f64,
+    pub unchecked_total_try: f64,
+    pub comparable_total_try: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BasketOptimizationResult {
+    pub location_profile_id: String,
+    pub settings: OptimizerSettings,
+    pub recommended_mode: RecommendedMode,
+    pub recommendation_summary: String,
+    pub recommendation_reason: String,
+    pub savings_try: f64,
+    pub common_items_savings_try: Option<f64>,
+    pub best_single_store: Option<BasketPlan>,
+    pub single_store_plans: Vec<BasketPlan>,
+    pub best_split_plan: Option<BasketPlan>,
+    pub warnings: Vec<crate::error::AppError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AktuelDeal {
+    pub id: String,
+    pub chain: MarketChain,
+    pub source_adapter: String,
+    pub external_ref: String,
+    pub title: String,
+    pub brand: Option<String>,
+    pub canonical_name: String,
+    pub unit_type: UnitType,
+    pub net_quantity: Option<f64>,
+    pub pack_count: u32,
+    pub promo_price_try: f64,
+    pub unit_price_try: Option<f64>,
+    pub unit_price_basis: Option<UnitPriceBasis>,
+    pub valid_from: String,
+    pub valid_until: Option<String>,
+    pub date_label: String,
+    pub badge_label: String,
+    pub image_url: Option<String>,
+    pub fetched_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AktuelSyncState {
+    pub source_adapter: String,
+    pub last_fetched_at: String,
+    pub expires_at: String,
+    pub item_count: usize,
+    pub last_error_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AktuelRefreshSummary {
+    pub fetched_count: usize,
+    pub cached_count: usize,
+    pub from_cache: bool,
+    pub warnings: Vec<crate::error::AppError>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

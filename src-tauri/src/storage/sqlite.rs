@@ -1,20 +1,21 @@
 use crate::domain::models::{
-    DeltaWriteSummary, InteractionKind, LocationProfile, MarketChain, PriceHistoryPoint,
-    PriceObservation, Product, ProductWithOffers, SearchCacheEntry, Store, StoreOffer,
-    TopQueryItem, UnitPriceBasis, UnitType,
+    AktuelDeal, AktuelSyncState, BasketItem, BasketItemView, DeltaWriteSummary, InteractionKind,
+    LocationProfile, MarketChain, OptimizerSettings, PriceHistoryPoint, PriceObservation, Product,
+    ProductWithOffers, SearchCacheEntry, Store, StoreOffer, TopQueryItem, UnitPriceBasis, UnitType,
 };
-use crate::domain::normalizer::tokenize_for_fts;
+use crate::domain::normalizer::{fold_turkish_ascii, tokenize_for_fts};
 use crate::error::{AppError, ErrorCode};
 use crate::storage::StorageRepository;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use ulid::Ulid;
 
 const SCHEMA_0001_SQL: &str = include_str!("../../migrations/0001_initial_schema.sql");
+const SCHEMA_0002_SQL: &str = include_str!("../../migrations/0002_basket_and_aktuel.sql");
 
 #[derive(Clone)]
 pub struct SqliteRepository {
@@ -61,21 +62,36 @@ impl SqliteRepository {
         )
         .map_err(map_db_err)?;
 
-        conn.execute_batch(SCHEMA_0001_SQL).map_err(map_db_err)?;
+        Self::apply_migration(conn, 1, SCHEMA_0001_SQL)?;
+        Self::apply_migration(conn, 2, SCHEMA_0002_SQL)?;
+
+        Ok(())
+    }
+
+    fn apply_migration(conn: &Connection, version: i64, sql: &str) -> Result<(), AppError> {
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            )",
+            [],
+        )
+        .map_err(map_db_err)?;
 
         let applied: Option<i64> = conn
             .query_row(
-                "SELECT version FROM schema_migrations WHERE version = 1",
-                [],
+                "SELECT version FROM schema_migrations WHERE version = ?1",
+                params![version],
                 |row| row.get(0),
             )
             .optional()
             .map_err(map_db_err)?;
 
         if applied.is_none() {
+            conn.execute_batch(sql).map_err(map_db_err)?;
             conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
-                params![now_rfc3339()],
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                params![version, now_rfc3339()],
             )
             .map_err(map_db_err)?;
         }
@@ -261,7 +277,11 @@ fn load_products_with_offers(
     for key in ordered_keys {
         if let Some(product) = products_map.remove(key) {
             let offers = offers_map.remove(key).unwrap_or_default();
-            out.push(ProductWithOffers { product, offers });
+            out.push(ProductWithOffers {
+                product,
+                offers,
+                aktuel_badges: Vec::new(),
+            });
         }
     }
     Ok(out)
@@ -995,6 +1015,564 @@ impl StorageRepository for SqliteRepository {
         })
         .await
     }
+
+    async fn list_basket_items(
+        &self,
+        location_profile_id: Option<&str>,
+    ) -> Result<Vec<BasketItemView>, AppError> {
+        let profile_id = location_profile_id.map(str::to_string);
+        self.run_blocking(move |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, product_key, quantity, note, is_checked, sort_order, created_at, updated_at
+                     FROM basket_items
+                     ORDER BY is_checked ASC, sort_order ASC, created_at ASC",
+                )
+                .map_err(map_db_err)?;
+
+            let rows = stmt
+                .query_map([], row_to_basket_item)
+                .map_err(map_db_err)?;
+
+            let mut items = Vec::new();
+            for row in rows {
+                items.push(row.map_err(map_db_err)?);
+            }
+
+            if items.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let keys: Vec<String> = items.iter().map(|i| i.product_key.clone()).collect();
+            let loaded = match profile_id.as_deref() {
+                Some(pid) => load_products_with_offers(conn, &keys, pid)?,
+                None => load_products_without_offers(conn, &keys)?,
+            };
+
+            let mut by_key: HashMap<String, ProductWithOffers> = loaded
+                .into_iter()
+                .map(|p| (p.product.product_key.clone(), p))
+                .collect();
+
+            let mut views = Vec::with_capacity(items.len());
+            for item in items {
+                if let Some(pwo) = by_key.remove(&item.product_key) {
+                    views.push(BasketItemView {
+                        item,
+                        product: pwo.product,
+                        offers: pwo.offers,
+                        aktuel_badges: Vec::new(),
+                    });
+                }
+            }
+            Ok(views)
+        })
+        .await
+    }
+
+    async fn add_basket_item(
+        &self,
+        product_key: &str,
+        quantity: u32,
+        note: Option<&str>,
+    ) -> Result<BasketItem, AppError> {
+        let product_key = product_key.trim().to_string();
+        let clamped_qty = quantity.clamp(1, 99);
+        let note = note
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        self.run_blocking(move |conn| {
+            let exists: Option<String> = conn
+                .query_row(
+                    "SELECT product_key FROM products WHERE product_key = ?1",
+                    params![product_key],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_db_err)?;
+
+            if exists.is_none() {
+                return Err(AppError::new(
+                    ErrorCode::OptPartialStock,
+                    "Secilen urun yerel katalogda bulunamadi",
+                    false,
+                )
+                .with_source("sqlite"));
+            }
+
+            let next_sort: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM basket_items",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(map_db_err)?;
+
+            let now = now_rfc3339();
+            let id = Ulid::new().to_string();
+
+            conn.execute(
+                "INSERT INTO basket_items (
+                    id, product_key, quantity, note, is_checked, sort_order, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?6)
+                ON CONFLICT(product_key) DO UPDATE SET
+                    quantity = MIN(99, basket_items.quantity + excluded.quantity),
+                    note = COALESCE(excluded.note, basket_items.note),
+                    is_checked = 0,
+                    updated_at = excluded.updated_at",
+                params![id, product_key, i64::from(clamped_qty), note, next_sort, now],
+            )
+            .map_err(map_db_err)?;
+
+            conn.query_row(
+                "SELECT id, product_key, quantity, note, is_checked, sort_order, created_at, updated_at
+                 FROM basket_items
+                 WHERE product_key = ?1",
+                params![product_key],
+                row_to_basket_item,
+            )
+            .map_err(map_db_err)
+        })
+        .await
+    }
+
+    async fn update_basket_item(
+        &self,
+        item_id: &str,
+        quantity: Option<u32>,
+        note: Option<Option<String>>,
+        is_checked: Option<bool>,
+    ) -> Result<BasketItem, AppError> {
+        let item_id = item_id.trim().to_string();
+        self.run_blocking(move |conn| {
+            let mut current = conn
+                .query_row(
+                    "SELECT id, product_key, quantity, note, is_checked, sort_order, created_at, updated_at
+                     FROM basket_items
+                     WHERE id = ?1",
+                    params![item_id],
+                    row_to_basket_item,
+                )
+                .optional()
+                .map_err(map_db_err)?
+                .ok_or_else(|| {
+                    AppError::new(
+                        ErrorCode::OptPartialStock,
+                        "Sepet kalemi bulunamadi",
+                        false,
+                    )
+                    .with_source("sqlite")
+                })?;
+
+            if let Some(q) = quantity {
+                current.quantity = q.clamp(1, 99);
+            }
+            if let Some(next_note) = note {
+                current.note = next_note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+            }
+            if let Some(checked) = is_checked {
+                current.is_checked = checked;
+            }
+            current.updated_at = now_rfc3339();
+
+            conn.execute(
+                "UPDATE basket_items
+                 SET quantity = ?2,
+                     note = ?3,
+                     is_checked = ?4,
+                     updated_at = ?5
+                 WHERE id = ?1",
+                params![
+                    current.id,
+                    i64::from(current.quantity),
+                    current.note,
+                    if current.is_checked { 1 } else { 0 },
+                    current.updated_at
+                ],
+            )
+            .map_err(map_db_err)?;
+
+            Ok(current)
+        })
+        .await
+    }
+
+    async fn remove_basket_item(&self, item_id: &str) -> Result<(), AppError> {
+        let item_id = item_id.trim().to_string();
+        self.run_blocking(move |conn| {
+            conn.execute("DELETE FROM basket_items WHERE id = ?1", params![item_id])
+                .map_err(map_db_err)?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn clear_checked_basket_items(&self) -> Result<usize, AppError> {
+        self.run_blocking(|conn| {
+            let deleted = conn
+                .execute("DELETE FROM basket_items WHERE is_checked = 1", [])
+                .map_err(map_db_err)?;
+            Ok(deleted)
+        })
+        .await
+    }
+
+    async fn get_optimizer_settings(&self) -> Result<OptimizerSettings, AppError> {
+        self.run_blocking(|conn| {
+            let found = conn
+                .query_row(
+                    "SELECT max_stores, min_savings_try, updated_at
+                     FROM optimizer_settings
+                     WHERE id = 'default'",
+                    [],
+                    |row| {
+                        Ok(OptimizerSettings {
+                            max_stores: row.get::<_, i64>(0)?.clamp(1, 4) as u32,
+                            min_savings_try: row.get::<_, f64>(1)?.max(0.0),
+                            updated_at: row.get(2)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(map_db_err)?;
+
+            Ok(found.unwrap_or_else(|| OptimizerSettings {
+                max_stores: 2,
+                min_savings_try: 50.0,
+                updated_at: now_rfc3339(),
+            }))
+        })
+        .await
+    }
+
+    async fn save_optimizer_settings(
+        &self,
+        settings: OptimizerSettings,
+    ) -> Result<OptimizerSettings, AppError> {
+        let normalized = OptimizerSettings {
+            max_stores: settings.max_stores.clamp(1, 4),
+            min_savings_try: if settings.min_savings_try.is_finite() {
+                settings.min_savings_try.max(0.0)
+            } else {
+                50.0
+            },
+            updated_at: if settings.updated_at.trim().is_empty() {
+                now_rfc3339()
+            } else {
+                settings.updated_at
+            },
+        };
+
+        self.run_blocking(move |conn| {
+            conn.execute(
+                "INSERT INTO optimizer_settings (id, max_stores, min_savings_try, updated_at)
+                 VALUES ('default', ?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET
+                     max_stores = excluded.max_stores,
+                     min_savings_try = excluded.min_savings_try,
+                     updated_at = excluded.updated_at",
+                params![
+                    i64::from(normalized.max_stores),
+                    normalized.min_savings_try,
+                    normalized.updated_at
+                ],
+            )
+            .map_err(map_db_err)?;
+            Ok(normalized)
+        })
+        .await
+    }
+
+    async fn get_profile_catalog_offers(
+        &self,
+        location_profile_id: &str,
+        categories: &[String],
+        product_keys: &[String],
+    ) -> Result<Vec<ProductWithOffers>, AppError> {
+        let location_profile_id = location_profile_id.to_string();
+        let folded_categories: HashSet<String> = categories
+            .iter()
+            .map(|c| fold_turkish_ascii(c))
+            .filter(|c| !c.is_empty())
+            .collect();
+        let target_keys: HashSet<String> = product_keys.iter().cloned().collect();
+
+        if folded_categories.is_empty() && target_keys.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        self.run_blocking(move |conn| {
+            // Aktif profildeki subelerde en az bir fiyat gozlemi olan urunleri al ve Rust tarafinda
+            // Turkce-katlanmis kategori veya product_key ile filtrele.
+            let mut stmt = conn
+                .prepare(
+                    "SELECT DISTINCT p.product_key, p.canonical_category
+                     FROM products p
+                     JOIN price_history ph ON ph.product_key = p.product_key
+                     JOIN stores s ON s.id = ph.store_id
+                     WHERE s.location_profile_id = ?1",
+                )
+                .map_err(map_db_err)?;
+
+            let rows = stmt
+                .query_map(params![location_profile_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+                .map_err(map_db_err)?;
+
+            let mut matched_keys = Vec::new();
+            for row in rows {
+                let (pkey, cat) = row.map_err(map_db_err)?;
+                let key_match = target_keys.contains(&pkey);
+                let cat_match = cat
+                    .as_deref()
+                    .map(fold_turkish_ascii)
+                    .map(|folded| folded_categories.contains(&folded))
+                    .unwrap_or(false);
+                if key_match || cat_match {
+                    matched_keys.push(pkey);
+                }
+            }
+
+            load_products_with_offers(conn, &matched_keys, &location_profile_id)
+        })
+        .await
+    }
+
+    async fn upsert_aktuel_deals(
+        &self,
+        source_adapter: &str,
+        deals: &[AktuelDeal],
+    ) -> Result<usize, AppError> {
+        let source_adapter = source_adapter.to_string();
+        let deals = deals.to_vec();
+        self.run_blocking(move |conn| {
+            let tx = conn.transaction().map_err(map_db_err)?;
+            let mut written = 0_usize;
+
+            for deal in deals {
+                tx.execute(
+                    "INSERT INTO aktuel_deals (
+                        id, chain, source_adapter, external_ref, title, brand, canonical_name,
+                        unit_type, net_quantity, pack_count, promo_price_try, unit_price_try,
+                        unit_price_basis, valid_from, valid_until, date_label, badge_label,
+                        image_url, fetched_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                    ON CONFLICT(source_adapter, external_ref, valid_from) DO UPDATE SET
+                        chain = excluded.chain,
+                        title = excluded.title,
+                        brand = excluded.brand,
+                        canonical_name = excluded.canonical_name,
+                        unit_type = excluded.unit_type,
+                        net_quantity = excluded.net_quantity,
+                        pack_count = excluded.pack_count,
+                        promo_price_try = excluded.promo_price_try,
+                        unit_price_try = excluded.unit_price_try,
+                        unit_price_basis = excluded.unit_price_basis,
+                        valid_until = excluded.valid_until,
+                        date_label = excluded.date_label,
+                        badge_label = excluded.badge_label,
+                        image_url = COALESCE(excluded.image_url, aktuel_deals.image_url),
+                        fetched_at = excluded.fetched_at",
+                    params![
+                        deal.id,
+                        deal.chain.as_db_str(),
+                        source_adapter,
+                        deal.external_ref,
+                        deal.title,
+                        deal.brand,
+                        deal.canonical_name,
+                        deal.unit_type.as_db_str(),
+                        deal.net_quantity,
+                        i64::from(deal.pack_count.max(1)),
+                        deal.promo_price_try,
+                        deal.unit_price_try,
+                        deal.unit_price_basis.map(UnitPriceBasis::as_db_str),
+                        deal.valid_from,
+                        deal.valid_until,
+                        deal.date_label,
+                        deal.badge_label,
+                        deal.image_url,
+                        deal.fetched_at
+                    ],
+                )
+                .map_err(map_db_err)?;
+                written += 1;
+            }
+
+            tx.commit().map_err(map_db_err)?;
+            Ok(written)
+        })
+        .await
+    }
+
+    async fn list_active_aktuel_deals(
+        &self,
+        as_of_date: &str,
+    ) -> Result<Vec<AktuelDeal>, AppError> {
+        let as_of_date = as_of_date.trim().to_string();
+        self.run_blocking(move |conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, chain, source_adapter, external_ref, title, brand, canonical_name,
+                            unit_type, net_quantity, pack_count, promo_price_try, unit_price_try,
+                            unit_price_basis, valid_from, valid_until, date_label, badge_label,
+                            image_url, fetched_at
+                     FROM aktuel_deals
+                     WHERE COALESCE(valid_until, date(valid_from, '+6 days')) >= ?1
+                     ORDER BY valid_from ASC, promo_price_try ASC",
+                )
+                .map_err(map_db_err)?;
+
+            let rows = stmt
+                .query_map(params![as_of_date], |row| {
+                    let chain_raw: String = row.get(1)?;
+                    let unit_raw: String = row.get(7)?;
+                    let pack_raw: i64 = row.get(9)?;
+                    let basis_raw: Option<String> = row.get(12)?;
+                    Ok((
+                        chain_raw,
+                        AktuelDeal {
+                            id: row.get(0)?,
+                            chain: MarketChain::Bim,
+                            source_adapter: row.get(2)?,
+                            external_ref: row.get(3)?,
+                            title: row.get(4)?,
+                            brand: row.get(5)?,
+                            canonical_name: row.get(6)?,
+                            unit_type: UnitType::from_db_str(&unit_raw),
+                            net_quantity: row.get(8)?,
+                            pack_count: pack_raw.max(1) as u32,
+                            promo_price_try: row.get(10)?,
+                            unit_price_try: row.get(11)?,
+                            unit_price_basis: basis_raw
+                                .as_deref()
+                                .and_then(UnitPriceBasis::from_db_str),
+                            valid_from: row.get(13)?,
+                            valid_until: row.get(14)?,
+                            date_label: row.get(15)?,
+                            badge_label: row.get(16)?,
+                            image_url: row.get(17)?,
+                            fetched_at: row.get(18)?,
+                        },
+                    ))
+                })
+                .map_err(map_db_err)?;
+
+            let mut out = Vec::new();
+            for row in rows {
+                let (chain_raw, mut deal) = row.map_err(map_db_err)?;
+                if let Some(chain) = MarketChain::from_db_str(&chain_raw) {
+                    deal.chain = chain;
+                    out.push(deal);
+                }
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    async fn get_aktuel_sync_state(
+        &self,
+        source_adapter: &str,
+    ) -> Result<Option<AktuelSyncState>, AppError> {
+        let source_adapter = source_adapter.to_string();
+        self.run_blocking(move |conn| {
+            conn.query_row(
+                "SELECT source_adapter, last_fetched_at, expires_at, item_count, last_error_code
+                 FROM aktuel_sync_state
+                 WHERE source_adapter = ?1",
+                params![source_adapter],
+                |row| {
+                    Ok(AktuelSyncState {
+                        source_adapter: row.get(0)?,
+                        last_fetched_at: row.get(1)?,
+                        expires_at: row.get(2)?,
+                        item_count: row.get::<_, i64>(3)?.max(0) as usize,
+                        last_error_code: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(map_db_err)
+        })
+        .await
+    }
+
+    async fn put_aktuel_sync_state(&self, state: &AktuelSyncState) -> Result<(), AppError> {
+        let state = state.clone();
+        self.run_blocking(move |conn| {
+            conn.execute(
+                "INSERT INTO aktuel_sync_state (
+                    source_adapter, last_fetched_at, expires_at, item_count, last_error_code
+                ) VALUES (?1, ?2, ?3, ?4, ?5)
+                ON CONFLICT(source_adapter) DO UPDATE SET
+                    last_fetched_at = excluded.last_fetched_at,
+                    expires_at = excluded.expires_at,
+                    item_count = excluded.item_count,
+                    last_error_code = excluded.last_error_code",
+                params![
+                    state.source_adapter,
+                    state.last_fetched_at,
+                    state.expires_at,
+                    state.item_count as i64,
+                    state.last_error_code
+                ],
+            )
+            .map_err(map_db_err)?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+fn row_to_basket_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<BasketItem> {
+    let checked_int: i64 = row.get(4)?;
+    Ok(BasketItem {
+        id: row.get(0)?,
+        product_key: row.get(1)?,
+        quantity: row.get::<_, i64>(2)?.clamp(1, 99) as u32,
+        note: row.get(3)?,
+        is_checked: checked_int == 1,
+        sort_order: row.get(5)?,
+        created_at: row.get(6)?,
+        updated_at: row.get(7)?,
+    })
+}
+
+fn load_products_without_offers(
+    conn: &Connection,
+    ordered_keys: &[String],
+) -> Result<Vec<ProductWithOffers>, AppError> {
+    let mut out = Vec::with_capacity(ordered_keys.len());
+    for key in ordered_keys {
+        let product = conn
+            .query_row(
+                "SELECT product_key, barcode, title, brand, canonical_name, canonical_category,
+                        unit_type, net_quantity, pack_count, image_url, source_adapter,
+                        first_seen_at, updated_at
+                 FROM products
+                 WHERE product_key = ?1",
+                params![key],
+                row_to_product,
+            )
+            .optional()
+            .map_err(map_db_err)?;
+        if let Some(product) = product {
+            out.push(ProductWithOffers {
+                product,
+                offers: Vec::new(),
+                aktuel_badges: Vec::new(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 pub fn is_cache_fresh(entry: &SearchCacheEntry, now: DateTime<Utc>) -> bool {
@@ -1278,5 +1856,134 @@ mod tests {
         assert_eq!(top.len(), 2);
         assert_eq!(top[0].normalized_query, "kasar peyniri");
         assert_eq!(top[0].search_count, 2);
+    }
+
+    #[tokio::test]
+    async fn basket_crud_unique_increment_settings_and_aktuel_deals() {
+        let repo = SqliteRepository::open_in_memory().expect("db acilmali");
+        let prof = sample_profile("prof-of", "Trabzon / Of", "Trabzon", "Of", true);
+        repo.upsert_location_profile(prof).await.expect("profil");
+        repo.upsert_stores(&[sample_store("bim-1", MarketChain::Bim, "prof-of", &now_rfc3339())])
+            .await
+            .expect("sube");
+        repo.upsert_products(&[
+            sample_product("p-1", "Teksüt Kaşar Peyniri 700 Gr"),
+            sample_product("p-2", "Sütaş Kaşar Peyniri 500 Gr"),
+        ])
+        .await
+        .expect("urunler");
+        repo.record_price_observations(&[PriceObservation {
+            product_key: "p-1".to_string(),
+            store_id: "bim-1".to_string(),
+            chain: MarketChain::Bim,
+            price_try: 419.0,
+            unit_price_try: Some(598.57),
+            unit_price_basis: Some(UnitPriceBasis::Kg),
+            is_discounted: false,
+            observed_at: now_rfc3339(),
+            source_adapter: "marketfiyati".to_string(),
+        }])
+        .await
+        .expect("fiyat");
+
+        // Sepete ekle + ayni urunu tekrar ekle -> adet artar, tek satir kalir
+        let added1 = repo.add_basket_item("p-1", 1, Some("Tostluk")).await.expect("add1");
+        assert_eq!(added1.quantity, 1);
+        assert_eq!(added1.note.as_deref(), Some("Tostluk"));
+
+        let added2 = repo.add_basket_item("p-1", 2, None).await.expect("add2");
+        assert_eq!(added2.id, added1.id);
+        assert_eq!(added2.quantity, 3);
+        assert_eq!(added2.note.as_deref(), Some("Tostluk"));
+
+        let _ = repo.add_basket_item("p-2", 1, None).await.expect("add p-2");
+        let list = repo.list_basket_items(Some("prof-of")).await.expect("list");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].offers.len(), 1);
+
+        // Checked isaretle ve temizle
+        let updated = repo
+            .update_basket_item(&added1.id, Some(2), Some(None), Some(true))
+            .await
+            .expect("update");
+        assert_eq!(updated.quantity, 2);
+        assert!(updated.note.is_none());
+        assert!(updated.is_checked);
+
+        let cleared = repo.clear_checked_basket_items().await.expect("clear");
+        assert_eq!(cleared, 1);
+        assert_eq!(repo.list_basket_items(Some("prof-of")).await.expect("list2").len(), 1);
+
+        // Default optimizer ayarlari ve guncelleme
+        let default_settings = repo.get_optimizer_settings().await.expect("settings");
+        assert_eq!(default_settings.max_stores, 2);
+        assert_eq!(default_settings.min_savings_try, 50.0);
+
+        let saved = repo
+            .save_optimizer_settings(OptimizerSettings {
+                max_stores: 3,
+                min_savings_try: 35.0,
+                updated_at: now_rfc3339(),
+            })
+            .await
+            .expect("save settings");
+        assert_eq!(saved.max_stores, 3);
+        assert_eq!(saved.min_savings_try, 35.0);
+
+        // Katalog aday havuzu (Turkce katlanmis kategori eslesmesi)
+        let pool = repo
+            .get_profile_catalog_offers("prof-of", &["peynır".to_string()], &[])
+            .await
+            .expect("pool");
+        assert_eq!(pool.len(), 1);
+        assert_eq!(pool[0].product.product_key, "p-1");
+
+        // Aktuel firsat kaydi + tarih filtresi
+        let active_deal = AktuelDeal {
+            id: "deal-1".to_string(),
+            chain: MarketChain::Bim,
+            source_adapter: "bim_aktuel".to_string(),
+            external_ref: "kasar-1".to_string(),
+            title: "Teksüt Kaşar Peyniri 1 Kg".to_string(),
+            brand: Some("Teksüt".to_string()),
+            canonical_name: fold_turkish_ascii("Teksüt Kaşar Peyniri 1 Kg"),
+            unit_type: UnitType::Gram,
+            net_quantity: Some(1000.0),
+            pack_count: 1,
+            promo_price_try: 499.0,
+            unit_price_try: Some(499.0),
+            unit_price_basis: Some(UnitPriceBasis::Kg),
+            valid_from: "2026-12-25".to_string(),
+            valid_until: Some("2026-12-31".to_string()),
+            date_label: "25 Aralık Cuma".to_string(),
+            badge_label: "Cuma BİM 499 ₺".to_string(),
+            image_url: None,
+            fetched_at: now_rfc3339(),
+        };
+        let expired_deal = AktuelDeal {
+            id: "deal-old".to_string(),
+            external_ref: "kasar-old".to_string(),
+            valid_from: "2026-12-01".to_string(),
+            valid_until: Some("2026-12-07".to_string()),
+            ..active_deal.clone()
+        };
+        repo.upsert_aktuel_deals("bim_aktuel", &[active_deal, expired_deal])
+            .await
+            .expect("upsert deals");
+
+        let active = repo.list_active_aktuel_deals("2026-12-26").await.expect("active deals");
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].external_ref, "kasar-1");
+
+        let sync_state = AktuelSyncState {
+            source_adapter: "bim_aktuel".to_string(),
+            last_fetched_at: now_rfc3339(),
+            expires_at: (Utc::now() + Duration::hours(6)).to_rfc3339_opts(SecondsFormat::Secs, true),
+            item_count: 1,
+            last_error_code: None,
+        };
+        repo.put_aktuel_sync_state(&sync_state).await.expect("put sync");
+        let loaded_sync = repo.get_aktuel_sync_state("bim_aktuel").await.expect("get sync");
+        assert_eq!(loaded_sync.map(|s| s.item_count), Some(1));
     }
 }
