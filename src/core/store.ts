@@ -12,6 +12,8 @@ import type {
   PriceHistorySummary,
   ProductWithOffers,
   SearchSortMode,
+  SyncConfigInput,
+  SyncStatus,
   TopQueryItem,
   UpdateBasketItemInput,
 } from "./types";
@@ -37,6 +39,9 @@ export interface MarketRadarState {
   isOptimizing: boolean;
   isRefreshingBasket: boolean;
   isRefreshingAktuel: boolean;
+  syncStatus: SyncStatus | null;
+  isSyncing: boolean;
+  syncNotice: string | null;
   isSearching: boolean;
   isBootstrapping: boolean;
   fromCache: boolean;
@@ -49,6 +54,7 @@ export interface MarketRadarState {
 export type StoreListener = (state: MarketRadarState) => void;
 
 const DEBOUNCE_MS = 320;
+const SYNC_DEBOUNCE_MS = 2500;
 
 function toBanner(err: unknown): { code: string | null; message: string; retryable: boolean } {
   if (isAppError(err)) {
@@ -91,6 +97,9 @@ export function createInitialState(isWebPreview: boolean): MarketRadarState {
     isOptimizing: false,
     isRefreshingBasket: false,
     isRefreshingAktuel: false,
+    syncStatus: null,
+    isSyncing: false,
+    syncNotice: null,
     isSearching: false,
     isBootstrapping: false,
     fromCache: false,
@@ -106,6 +115,7 @@ export class MarketRadarStore {
   private listeners = new Set<StoreListener>();
   private api: MarketRadarApi;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private searchSeq = 0;
   private historySeq = 0;
   private debounceMs: number;
@@ -144,7 +154,7 @@ export class MarketRadarStore {
 
     this.emit({ isBootstrapping: true, errorBanner: null });
     try {
-      const [health, profiles, topQueries, basketItems, optimizerSettings] =
+      const [health, profiles, topQueries, basketItems, optimizerSettings, syncStatus] =
         await Promise.all([
           this.api.healthCheck(),
           this.api.listLocationProfiles(),
@@ -158,6 +168,7 @@ export class MarketRadarStore {
                 updatedAt: "",
               }) satisfies OptimizerSettings,
           ),
+          this.api.getSyncStatus().catch(() => null),
         ]);
       const activeProfile = profiles.find((p) => p.isActive) ?? profiles[0] ?? null;
       this.emit({
@@ -167,6 +178,7 @@ export class MarketRadarStore {
         topQueries,
         basketItems,
         optimizerSettings,
+        syncStatus,
         isBootstrapping: false,
       });
 
@@ -174,6 +186,9 @@ export class MarketRadarStore {
       void this.refreshAktuel(false);
       if (activeProfile && basketItems.length > 0) {
         void this.optimizeBasket();
+      }
+      if (syncStatus?.configured) {
+        void this.triggerSync(true);
       }
     } catch (err) {
       this.emit({
@@ -207,6 +222,7 @@ export class MarketRadarStore {
         await this.executeSearch(this.state.query, false);
       }
       await this.refreshBasketAndOptimize();
+      this.scheduleBackgroundSync();
       return saved;
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
@@ -226,6 +242,7 @@ export class MarketRadarStore {
         await this.executeSearch(this.state.query, false);
       }
       await this.refreshBasketAndOptimize();
+      this.scheduleBackgroundSync();
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
     }
@@ -240,6 +257,7 @@ export class MarketRadarStore {
       const profiles = await this.api.listLocationProfiles();
       const activeProfile = profiles.find((p) => p.isActive) ?? profiles[0] ?? null;
       this.emit({ profiles, activeProfile, errorBanner: null });
+      this.scheduleBackgroundSync();
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
     }
@@ -346,6 +364,7 @@ export class MarketRadarStore {
       }
       this.emit({ selectedHistory: history, historyLoading: false });
       void this.refreshTopQueries();
+      this.scheduleBackgroundSync();
     } catch (err) {
       if (seq !== this.historySeq) {
         return;
@@ -378,6 +397,7 @@ export class MarketRadarStore {
       await this.api.addBasketItem(productKey, quantity, note ?? null);
       await this.refreshBasketAndOptimize();
       void this.refreshTopQueries();
+      this.scheduleBackgroundSync();
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
     }
@@ -390,6 +410,7 @@ export class MarketRadarStore {
     try {
       await this.api.updateBasketItem(input);
       await this.refreshBasketAndOptimize();
+      this.scheduleBackgroundSync();
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
     }
@@ -402,6 +423,7 @@ export class MarketRadarStore {
     try {
       await this.api.removeBasketItem(itemId);
       await this.refreshBasketAndOptimize();
+      this.scheduleBackgroundSync();
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
     }
@@ -414,6 +436,7 @@ export class MarketRadarStore {
     try {
       await this.api.clearCheckedBasketItems();
       await this.refreshBasketAndOptimize();
+      this.scheduleBackgroundSync();
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
     }
@@ -429,6 +452,7 @@ export class MarketRadarStore {
       if (this.state.basketItems.length > 0 && this.state.activeProfile) {
         await this.optimizeBasket();
       }
+      this.scheduleBackgroundSync();
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
     }
@@ -477,6 +501,84 @@ export class MarketRadarStore {
       // Aktuel yenilemesi ikincildir; hata banner'iyla aramayi bolmez.
       this.emit({ isRefreshingAktuel: false });
     }
+  }
+
+  async saveSyncConfig(input: SyncConfigInput): Promise<SyncStatus | null> {
+    if (this.state.isWebPreview) {
+      return null;
+    }
+    try {
+      const syncStatus = await this.api.saveSyncConfig(input);
+      this.emit({ syncStatus, syncNotice: null, errorBanner: null });
+      if (syncStatus.configured) {
+        void this.triggerSync(true);
+      }
+      return syncStatus;
+    } catch (err) {
+      const banner = toBanner(err);
+      this.emit({ syncNotice: banner.message });
+      return null;
+    }
+  }
+
+  async triggerSync(silent = false): Promise<void> {
+    if (this.state.isWebPreview || this.state.isSyncing) {
+      return;
+    }
+    if (!this.state.syncStatus?.configured) {
+      if (!silent) {
+        this.emit({ syncNotice: "Önce Turso URL ve token ayarlayın." });
+      }
+      return;
+    }
+    this.emit({ isSyncing: true, syncNotice: null });
+    try {
+      const report = await this.api.triggerSync();
+      const [profiles, topQueries, basketItems, optimizerSettings] = await Promise.all([
+        this.api.listLocationProfiles().catch(() => this.state.profiles),
+        this.api.getTopQueries(20).catch(() => this.state.topQueries),
+        this.api.listBasketItems().catch(() => this.state.basketItems),
+        this.api.getOptimizerSettings().catch(() => this.state.optimizerSettings),
+      ]);
+      const activeProfile = profiles.find((p) => p.isActive) ?? profiles[0] ?? null;
+      this.emit({
+        isSyncing: false,
+        syncStatus: report.status,
+        syncNotice: silent
+          ? null
+          : `Senkronize edildi (${report.pushedRows}↑ / ${report.pulledRows}↓)`,
+        profiles,
+        activeProfile,
+        topQueries,
+        basketItems,
+        optimizerSettings,
+      });
+      if (activeProfile && basketItems.length > 0 && report.pulledRows > 0) {
+        void this.optimizeBasket();
+      }
+    } catch (err) {
+      const banner = toBanner(err);
+      const nextStatus = await this.api.getSyncStatus().catch(() => this.state.syncStatus);
+      this.emit({
+        isSyncing: false,
+        syncStatus: nextStatus,
+        syncNotice: banner.message,
+        errorBanner: silent ? this.state.errorBanner : banner,
+      });
+    }
+  }
+
+  private scheduleBackgroundSync(): void {
+    if (this.state.isWebPreview || !this.state.syncStatus?.configured) {
+      return;
+    }
+    if (this.syncTimer !== null) {
+      clearTimeout(this.syncTimer);
+    }
+    this.syncTimer = setTimeout(() => {
+      this.syncTimer = null;
+      void this.triggerSync(true);
+    }, SYNC_DEBOUNCE_MS);
   }
 
   private async refreshBasketAndOptimize(): Promise<void> {

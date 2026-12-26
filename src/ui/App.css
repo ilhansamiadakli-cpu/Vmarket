@@ -301,6 +301,64 @@ button:disabled {
   color: var(--status-error);
 }
 
+/* Senkronizasyon Popover */
+.sync-trigger {
+  position: relative;
+}
+
+.sync-trigger .sync-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+}
+
+.sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.sync-dot.is-idle {
+  background: var(--border-strong);
+}
+
+.sync-dot.is-ok {
+  background: var(--status-ok);
+}
+
+.sync-dot.is-warn {
+  background: var(--status-warn);
+}
+
+.sync-status-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.sync-status-copy {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sync-meta-line {
+  margin: 0;
+}
+
+.sync-form-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.sync-form-actions .btn-primary {
+  flex: 1;
+}
+
 /* Status / Error Banner */
 .status-banner {
   display: flex;

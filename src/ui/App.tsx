@@ -16,6 +16,7 @@ import { ProductDetailPanel } from "./components/ProductDetailPanel";
 import { ProductList } from "./components/ProductList";
 import { SortBar } from "./components/SortBar";
 import { StatusBanner } from "./components/StatusBanner";
+import { SyncPopover } from "./components/SyncPopover";
 import { TopQueriesGrid } from "./components/TopQueriesGrid";
 import "./App.css";
 
@@ -118,7 +119,8 @@ export function App() {
     state.isSearching ||
     state.isBootstrapping ||
     state.isOptimizing ||
-    state.isRefreshingBasket;
+    state.isRefreshingBasket ||
+    state.isSyncing;
 
   const basketCount = state.basketItems.length;
 
@@ -198,6 +200,14 @@ export function App() {
             onSelect={(id) => store.selectProfile(id)}
             onSave={(input) => store.saveProfile(input)}
             onDelete={(id) => store.deleteProfile(id)}
+          />
+          <SyncPopover
+            status={state.syncStatus}
+            isSyncing={state.isSyncing}
+            notice={state.syncNotice}
+            disabled={state.isWebPreview}
+            onSave={(input) => store.saveSyncConfig(input)}
+            onSyncNow={() => store.triggerSync(false)}
           />
           <button
             type="button"

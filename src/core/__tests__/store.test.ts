@@ -167,6 +167,32 @@ function makeApi(overrides?: Partial<MarketRadarApi>): MarketRadarApi {
       fromCache: true,
       warnings: [],
     })),
+    getSyncStatus: vi.fn(async () => ({
+      configured: false,
+      databaseUrlMasked: null,
+      lastSyncedAt: null,
+      lastErrorCode: null,
+      lastErrorMessage: null,
+    })),
+    saveSyncConfig: vi.fn(async (input) => ({
+      configured: !input.clearConfig,
+      databaseUrlMasked: input.clearConfig ? null : "https://vmarket-test.turso.io",
+      lastSyncedAt: null,
+      lastErrorCode: null,
+      lastErrorMessage: null,
+    })),
+    triggerSync: vi.fn(async () => ({
+      pushedRows: 0,
+      pulledRows: 0,
+      syncedAt: "2026-12-26T20:00:00Z",
+      status: {
+        configured: true,
+        databaseUrlMasked: "https://vmarket-test.turso.io",
+        lastSyncedAt: "2026-12-26T20:00:00Z",
+        lastErrorCode: null,
+        lastErrorMessage: null,
+      },
+    })),
     ...overrides,
   };
 }
@@ -264,5 +290,32 @@ describe("MarketRadarStore", () => {
 
     await store.selectProfile("loc-of");
     expect(api.optimizeBasket).toHaveBeenCalledTimes(3);
+  });
+
+  it("triggers background sync on bootstrap when configured and keeps local data on SYNC_DEFERRED", async () => {
+    const getSyncStatus = vi.fn(async () => ({
+      configured: true,
+      databaseUrlMasked: "https://vmarket-test.turso.io",
+      lastSyncedAt: null,
+      lastErrorCode: null,
+      lastErrorMessage: null,
+    }));
+    const triggerSync = vi.fn().mockRejectedValueOnce({
+      code: "SYNC_DEFERRED",
+      message: "offline",
+      retryable: true,
+    });
+    const api = makeApi({ getSyncStatus, triggerSync });
+    const store = new MarketRadarStore(api, { debounceMs: 5 });
+
+    await store.bootstrap();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(triggerSync).toHaveBeenCalledTimes(1);
+    const state = store.getState();
+    expect(state.activeProfile?.id).toBe("loc-of");
+    expect(state.errorBanner).toBeNull();
+    expect(state.syncNotice).toBe("Senkronizasyon ertelendi");
   });
 });

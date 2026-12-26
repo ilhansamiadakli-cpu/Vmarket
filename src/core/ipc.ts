@@ -10,6 +10,9 @@ import type {
   OptimizerSettingsInput,
   PriceHistorySummary,
   SearchResponse,
+  SyncConfigInput,
+  SyncReport,
+  SyncStatus,
   TopQueryItem,
   UpdateBasketItemInput,
 } from "./types";
@@ -47,6 +50,9 @@ export interface MarketRadarApi {
   optimizeBasket: () => Promise<BasketOptimizationResult>;
   refreshBasketPrices: () => Promise<BasketOptimizationResult>;
   refreshAktuelDeals: (force?: boolean) => Promise<AktuelRefreshSummary>;
+  getSyncStatus: () => Promise<SyncStatus>;
+  saveSyncConfig: (input: SyncConfigInput) => Promise<SyncStatus>;
+  triggerSync: () => Promise<SyncReport>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -90,6 +96,9 @@ export const tauriApi: MarketRadarApi = {
   refreshBasketPrices: () => invoke<BasketOptimizationResult>("refresh_basket_prices"),
   refreshAktuelDeals: (force = false) =>
     invoke<AktuelRefreshSummary>("refresh_aktuel_deals", { force }),
+  getSyncStatus: () => invoke<SyncStatus>("get_sync_status"),
+  saveSyncConfig: (input) => invoke<SyncStatus>("save_sync_config", { input }),
+  triggerSync: () => invoke<SyncReport>("trigger_sync"),
 };
 
 export interface RequestController {

@@ -197,6 +197,27 @@ export interface AktuelRefreshSummary {
   warnings: AppError[];
 }
 
+export interface SyncConfigInput {
+  databaseUrl: string;
+  authToken?: string | null;
+  clearConfig?: boolean;
+}
+
+export interface SyncStatus {
+  configured: boolean;
+  databaseUrlMasked: string | null;
+  lastSyncedAt: string | null;
+  lastErrorCode: string | null;
+  lastErrorMessage: string | null;
+}
+
+export interface SyncReport {
+  pushedRows: number;
+  pulledRows: number;
+  syncedAt: string;
+  status: SyncStatus;
+}
+
 export interface PriceHistoryPoint {
   id: string;
   productKey: string;
