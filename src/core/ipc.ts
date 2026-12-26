@@ -1,8 +1,31 @@
 import { invoke } from "@tauri-apps/api/core";
+import type {
+  LocationProfile,
+  LocationProfileInput,
+  PriceHistorySummary,
+  SearchResponse,
+  TopQueryItem,
+} from "./types";
 
 export interface HealthStatus {
   status: string;
   version: string;
+}
+
+export interface MarketRadarApi {
+  healthCheck: () => Promise<HealthStatus>;
+  listLocationProfiles: () => Promise<LocationProfile[]>;
+  saveLocationProfile: (input: LocationProfileInput) => Promise<LocationProfile>;
+  setActiveLocationProfile: (profileId: string) => Promise<LocationProfile>;
+  deleteLocationProfile: (profileId: string) => Promise<void>;
+  searchProducts: (query: string, forceRefresh?: boolean) => Promise<SearchResponse>;
+  cancelSearch: () => Promise<void>;
+  getTopQueries: (limit?: number) => Promise<TopQueryItem[]>;
+  recordProductView: (productKey: string, displayLabel: string) => Promise<void>;
+  getProductPriceHistory: (
+    productKey: string,
+    days?: number,
+  ) => Promise<PriceHistorySummary>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -12,6 +35,26 @@ export function isTauriRuntime(): boolean {
 export async function checkBackendHealth(): Promise<HealthStatus> {
   return invoke<HealthStatus>("health_check");
 }
+
+export const tauriApi: MarketRadarApi = {
+  healthCheck: checkBackendHealth,
+  listLocationProfiles: () => invoke<LocationProfile[]>("list_location_profiles"),
+  saveLocationProfile: (input) =>
+    invoke<LocationProfile>("save_location_profile", { input }),
+  setActiveLocationProfile: (profileId) =>
+    invoke<LocationProfile>("set_active_location_profile", { profileId }),
+  deleteLocationProfile: (profileId) =>
+    invoke<void>("delete_location_profile", { profileId }),
+  searchProducts: (query, forceRefresh = false) =>
+    invoke<SearchResponse>("search_products", { query, forceRefresh }),
+  cancelSearch: () => invoke<void>("cancel_search"),
+  getTopQueries: (limit = 20) =>
+    invoke<TopQueryItem[]>("get_top_queries", { limit }),
+  recordProductView: (productKey, displayLabel) =>
+    invoke<void>("record_product_view", { productKey, displayLabel }),
+  getProductPriceHistory: (productKey, days = 30) =>
+    invoke<PriceHistorySummary>("get_product_price_history", { productKey, days }),
+};
 
 export interface RequestController {
   nextSignal: () => AbortSignal;

@@ -1,0 +1,167 @@
+import type { AppError } from "./errors";
+
+export type MarketChain = "A101" | "BIM" | "SOK" | "MIGROS";
+export type UnitType = "GRAM" | "MILLILITER" | "PIECE" | "UNKNOWN";
+export type UnitPriceBasis = "KG" | "L" | "PIECE";
+
+export interface LocationProfile {
+  id: string;
+  label: string;
+  city: string;
+  district: string;
+  latitude: number;
+  longitude: number;
+  radiusKm: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LocationProfileInput {
+  id?: string | null;
+  label: string;
+  city: string;
+  district: string;
+  latitude: number;
+  longitude: number;
+  radiusKm?: number;
+  setActive?: boolean;
+}
+
+export interface Product {
+  productKey: string;
+  barcode: string | null;
+  title: string;
+  brand: string | null;
+  canonicalName: string;
+  canonicalCategory: string | null;
+  unitType: UnitType;
+  netQuantity: number | null;
+  packCount: number;
+  imageUrl: string | null;
+  sourceAdapter: string;
+  firstSeenAt: string;
+  updatedAt: string;
+}
+
+export interface StoreOffer {
+  storeId: string;
+  chain: MarketChain;
+  branchName: string;
+  priceTry: number;
+  unitPriceTry: number | null;
+  unitPriceBasis: UnitPriceBasis | null;
+  isDiscounted: boolean;
+  observedAt: string;
+  lastSeenAt: string;
+  sourceAdapter: string;
+}
+
+export interface ProductWithOffers {
+  product: Product;
+  offers: StoreOffer[];
+}
+
+export interface PriceHistoryPoint {
+  id: string;
+  productKey: string;
+  storeId: string;
+  chain: MarketChain;
+  priceTry: number;
+  unitPriceTry: number | null;
+  unitPriceBasis: UnitPriceBasis | null;
+  isDiscounted: boolean;
+  observedAt: string;
+  lastSeenAt: string;
+  sourceAdapter: string;
+}
+
+export interface PriceHistorySummary {
+  productKey: string;
+  days: number;
+  min30d: number | null;
+  max30d: number | null;
+  avg30d: number | null;
+  latestPriceTry: number | null;
+  previousPriceTry: number | null;
+  changePercent: number | null;
+  isFakeDiscount: boolean;
+  points: PriceHistoryPoint[];
+}
+
+export interface SearchResponse {
+  query: string;
+  normalizedQuery: string;
+  locationProfileId: string;
+  products: ProductWithOffers[];
+  fromCache: boolean;
+  isStale: boolean;
+  fetchedAt: string | null;
+  warnings: AppError[];
+}
+
+export interface TopQueryItem {
+  normalizedQuery: string;
+  displayLabel: string;
+  canonicalProductKey: string | null;
+  searchCount: number;
+  viewCount: number;
+  isPinned: boolean;
+  lastInteractedAt: string;
+}
+
+export interface LocationPreset {
+  label: string;
+  city: string;
+  district: string;
+  latitude: number;
+  longitude: number;
+  radiusKm: number;
+}
+
+export const LOCATION_PRESETS: readonly LocationPreset[] = [
+  {
+    label: "Trabzon / Of",
+    city: "Trabzon",
+    district: "Of",
+    latitude: 40.9406,
+    longitude: 40.2592,
+    radiusKm: 5,
+  },
+  {
+    label: "Kahramanmaraş / Andırın",
+    city: "Kahramanmaraş",
+    district: "Andırın",
+    latitude: 37.5758,
+    longitude: 36.3519,
+    radiusKm: 5,
+  },
+];
+
+export const CHAIN_LABELS: Record<MarketChain, string> = {
+  A101: "A101",
+  BIM: "BİM",
+  SOK: "ŞOK",
+  MIGROS: "Migros",
+};
+
+export function formatPriceTry(value: number): string {
+  return `${value.toLocaleString("tr-TR", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} ₺`;
+}
+
+export function formatUnitPrice(
+  unitPriceTry: number | null,
+  basis: UnitPriceBasis | null,
+): string | null {
+  if (unitPriceTry === null || basis === null) {
+    return null;
+  }
+  const suffix = basis === "KG" ? "kg" : basis === "L" ? "L" : "adet";
+  return `${unitPriceTry.toLocaleString("tr-TR", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} ₺/${suffix}`;
+}
