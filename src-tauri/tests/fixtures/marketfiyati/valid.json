@@ -1,0 +1,527 @@
+{
+  "numberOfFound": 62,
+  "searchResultType": 1,
+  "content": [
+    {
+      "id": "0B9I",
+      "title": "Teksüt Kaşar Peyniri 700 Gr",
+      "brand": "Teksüt",
+      "imageUrl": "https://cdn.marketfiyati.org.tr/sok/52481.jpg",
+      "refinedVolumeOrWeight": "700 GR",
+      "categories": [
+        "Peynir Paket",
+        "Kaşar Peyni̇ri̇",
+        "0208-kaşar Peyni̇r&tost Peyni̇r",
+        "Peynir-günlük Servis",
+        "Peynir Günlük Servis Ve Katı Yağ",
+        "Taze Kaşar",
+        "02-sütlü Mamuller",
+        "020802-taze Kaşar",
+        "Kaşar Peyniri"
+      ],
+      "main_category": "Peynir",
+      "menu_category": "Süt Ürünleri ve Kahvaltılık",
+      "productDepotInfoList": [
+        {
+          "depotId": "bim-O080",
+          "depotName": "Fatih Cad  Of  Trabzon",
+          "price": 419.0,
+          "unitPrice": "598,57 ₺/Kg",
+          "unitPriceValue": 598.5714,
+          "marketAdi": "bim",
+          "percentage": 0.0,
+          "longitude": 40.258205,
+          "latitude": 40.94,
+          "indexTime": "26.12.2026 08:23",
+          "discount": false,
+          "discountRatio": null,
+          "promotionText": null
+        }
+      ]
+    },
+    {
+      "id": "1N24",
+      "title": "Sütaş Kaşar Peyniri 500 Gr",
+      "brand": "Sütaş",
+      "imageUrl": "https://cdn.marketfiyati.org.tr/a101images/12000511.png",
+      "refinedVolumeOrWeight": "500 GR",
+      "categories": [
+        "Süt Ve Sütlü Mamüller",
+        "Kaşar Peynir",
+        "Peynir-günlük Servis",
+        "Taze Kaşar",
+        "Kaşar Peyniri"
+      ],
+      "main_category": "Peynir",
+      "menu_category": "Süt Ürünleri ve Kahvaltılık",
+      "productDepotInfoList": [
+        {
+          "depotId": "a101-3243",
+          "depotName": "Kalyon Of Trabzon",
+          "price": 360.0,
+          "unitPrice": "720,00 ₺/Kg",
+          "unitPriceValue": 720.0,
+          "marketAdi": "a101",
+          "percentage": 0.0,
+          "longitude": 40.262703,
+          "latitude": 40.94276,
+          "indexTime": "26.12.2026 08:22",
+          "discount": false,
+          "discountRatio": null,
+          "promotionText": null
+        },
+        {
+          "depotId": "sok-5284",
+          "depotName": "Trabzon Of Kalyon",
+          "price": 360.0,
+          "unitPrice": "720,00 ₺/Kg",
+          "unitPriceValue": 720.0,
+          "marketAdi": "sok",
+          "percentage": 0.0,
+          "longitude": 40.262936,
+          "latitude": 40.94331,
+          "indexTime": "26.12.2026 08:22",
+          "discount": false,
+          "discountRatio": null,
+          "promotionText": null
+        }
+      ]
+    },
+    {
+      "id": "08ID",
+      "title": "Tahsildaroğlu Taze Kaşar Peyniri 400 Gr",
+      "brand": "Tahsildaroğlu",
+      "imageUrl": "https://cdn.marketfiyati.org.tr/a101/12003800.jpg",
+      "refinedVolumeOrWeight": "400 GR",
+      "categories": [
+        "Peynır",
+        "Süt Ve Sütlü Mamüller",
+        "Peynir Paket",
+        "Gıda",
+        "Kaşar Peyni̇ri̇",
+        "Kaşar Peynir",
+        "Peynir Günlük Servis Ve Katı Yağ",
+        "Self Servıs",
+        "Taze Kaşar"
+      ],
+      "main_category": "Peynir",
+      "menu_category": "Süt Ürünleri ve Kahvaltılık",
+      "productDepotInfoList": [
+        {
+          "depotId": "a101-J698",
+          "depotName": "Fatih Cad Of Trabzon",
+          "price": 249.0,
+          "unitPrice": "622,50 ₺/Kg",
+          "unitPriceValue": 622.5,
+          "marketAdi": "a101",
+          "percentage": 0.0,
+          "longitude": 40.2596,
+          "latitude": 40.940422,
+          "indexTime": "26.12.2026 08:27",
+          "discount": false,
+          "discountRatio": null,
+          "promotionText": null
+        },
+        {
+          "depotId": "migros-8617",
+          "depotName": "Of Trabzon M Migros",
+          "price": 439.95,
+          "unitPrice": "1.099,88 ₺/Kg",
+          "unitPriceValue": 1099.875,
+          "marketAdi": "migros",
+          "percentage": 76.68675,
+          "longitude": 40.262882,
+          "latitude": 40.94291,
+          "indexTime": "26.12.2026 08:27",
+          "discount": false,
+          "discountRatio": null,
+          "promotionText": null
+        }
+      ]
+    },
+    {
+      "id": "1IS6",
+      "title": "Torku Tam Yağlı Taze Kaşar Peyniri 600 Gr",
+      "brand": "Torku",
+      "imageUrl": "https://cdn.marketfiyati.org.tr/migros/10101938.jpg",
+      "refinedVolumeOrWeight": "600 GR",
+      "categories": [
+        "Peynir Paket",
+        "Kaşar Peyni̇ri̇",
+        "Peynir Günlük Servis Ve Katı Yağ",
+        "Taze Kaşar"
+      ],
+      "main_category": "Peynir",
+      "menu_category": "Süt Ürünleri ve Kahvaltılık",
+      "productDepotInfoList": [
+        {
+          "depotId": "migros-8617",
+          "depotName": "Of Trabzon M Migros",
+          "price": 399.0,
+          "discountlessPrice": 535.9,
+          "unitPrice": "665,00 ₺/Kg",
+          "unitPriceValue": 665.0,
+          "marketAdi": "migros",
+          "percentage": 0.0,
+          "longitude": 40.262882,
+          "latitude": 40.94291,
+          "indexTime": "26.12.2026 08:20",
+          "discount": true,
+          "discountRatio": 0.25545815,
+          "promotionText": null
+        }
+      ]
+    },
+    {
+      "id": "02QT",
+      "title": "Yörsan Tam Yağlı Taze Kaşar Peyniri 1 Kg",
+      "brand": "Yörsan",
+      "refinedVolumeOrWeight": "1 KG",
+      "categories": [
+        "170223-taze Kaşar",
+        "1702-sütlü Mamuller",
+        "17-grup Spot"
+      ],
+      "main_category": "Peynir",
+      "menu_category": "Süt Ürünleri ve Kahvaltılık",
+      "productDepotInfoList": [
+        {
+          "depotId": "bim-O080",
+          "depotName": "Fatih Cad  Of  Trabzon",
+          "price": 449.0,
+          "discountlessPrice": 499.0,
+          "unitPrice": "449,00 ₺/Kg",
+          "unitPriceValue": 449.0,
+          "marketAdi": "bim",
+          "percentage": 0.0,
+          "longitude": 40.258205,
+          "latitude": 40.94,
+          "indexTime": "26.12.2026 08:23",
+          "discount": true,
+          "discountRatio": 0.1002004,
+          "promotionText": null
+        }
+      ]
+    },
+    {
+      "id": "0KXD",
+      "title": "Onur Kaşar Peyniri 600 Gr",
+      "brand": "Onur",
+      "refinedVolumeOrWeight": "600 GR",
+      "categories": [
+        "Gıda",
+        "Lor Peynir",
+        "Süt - Süt Ürünleri",
+        "Yöresel Peyni̇r"
+      ],
+      "main_category": "Peynir",
+      "menu_category": "Süt Ürünleri ve Kahvaltılık",
+      "productDepotInfoList": [
+        {
+          "depotId": "tarim_kredi-6667",
+          "depotName": "Trabzon Of Ziraat",
+          "price": 309.0,
+          "unitPrice": "515,00 ₺/Kg",
+          "unitPriceValue": 515.0,
+          "marketAdi": "tarim_kredi",
+          "percentage": 0.0,
+          "longitude": 40.27167,
+          "latitude": 40.94863,
+          "indexTime": "26.12.2026 08:24",
+          "discount": false,
+          "discountRatio": null,
+          "promotionText": null
+        }
+      ]
+    }
+  ],
+  "facetMap": {
+    "offer_market": [
+      {
+        "name": "a101",
+        "count": 19
+      },
+      {
+        "name": "bim",
+        "count": 16
+      },
+      {
+        "name": "migros",
+        "count": 16
+      },
+      {
+        "name": "tarim_kredi",
+        "count": 9
+      },
+      {
+        "name": "sok",
+        "count": 6
+      }
+    ],
+    "sub_category": [
+      {
+        "name": "Kaşar Peyniri",
+        "count": 62
+      }
+    ],
+    "refined_quantity_unit": [],
+    "offer_discount": [
+      {
+        "name": "false",
+        "count": 54
+      },
+      {
+        "name": "true",
+        "count": 8
+      }
+    ],
+    "main_category": [
+      {
+        "name": "Peynir",
+        "count": 62,
+        "children": [
+          {
+            "name": "Kaşar Peyniri",
+            "count": 62
+          }
+        ]
+      }
+    ],
+    "refined_volume_weight": [
+      {
+        "name": "700 GR",
+        "count": 11
+      },
+      {
+        "name": "1 KG",
+        "count": 9
+      },
+      {
+        "name": "400 GR",
+        "count": 8
+      },
+      {
+        "name": "500 GR",
+        "count": 7
+      },
+      {
+        "name": "250 GR",
+        "count": 6
+      },
+      {
+        "name": "600 GR",
+        "count": 6
+      },
+      {
+        "name": "225 GR",
+        "count": 5
+      },
+      {
+        "name": "350 GR",
+        "count": 4
+      },
+      {
+        "name": "200 GR",
+        "count": 3
+      },
+      {
+        "name": "150 GR",
+        "count": 1
+      },
+      {
+        "name": "180 GR",
+        "count": 1
+      },
+      {
+        "name": "300 GR",
+        "count": 1
+      }
+    ],
+    "brand": [
+      {
+        "name": "Altınkılıç",
+        "count": 4
+      },
+      {
+        "name": "Sek",
+        "count": 4
+      },
+      {
+        "name": "Tarabya",
+        "count": 4
+      },
+      {
+        "name": "Tarım Kredi",
+        "count": 4
+      },
+      {
+        "name": "Teksüt",
+        "count": 4
+      },
+      {
+        "name": "Binvezir",
+        "count": 3
+      },
+      {
+        "name": "Mis",
+        "count": 3
+      },
+      {
+        "name": "Tarsüt",
+        "count": 3
+      },
+      {
+        "name": "Torku",
+        "count": 3
+      },
+      {
+        "name": "İçim",
+        "count": 3
+      },
+      {
+        "name": "Kahvaltı Dünyası",
+        "count": 2
+      },
+      {
+        "name": "Migros",
+        "count": 2
+      },
+      {
+        "name": "Muratbey",
+        "count": 2
+      },
+      {
+        "name": "Pınar",
+        "count": 2
+      },
+      {
+        "name": "Sütaş",
+        "count": 2
+      },
+      {
+        "name": "Tahsildaroğlu",
+        "count": 2
+      },
+      {
+        "name": "Tazelen",
+        "count": 2
+      },
+      {
+        "name": "Üstad",
+        "count": 2
+      },
+      {
+        "name": "Ekici",
+        "count": 1
+      },
+      {
+        "name": "Güneşoğlu",
+        "count": 1
+      },
+      {
+        "name": "Kaanbey",
+        "count": 1
+      },
+      {
+        "name": "Markasız",
+        "count": 1
+      },
+      {
+        "name": "Onsüt",
+        "count": 1
+      },
+      {
+        "name": "Onur",
+        "count": 1
+      },
+      {
+        "name": "Peysan",
+        "count": 1
+      },
+      {
+        "name": "Sümeli",
+        "count": 1
+      },
+      {
+        "name": "Trakya",
+        "count": 1
+      },
+      {
+        "name": "Yörsan",
+        "count": 1
+      },
+      {
+        "name": "Ünal",
+        "count": 1
+      }
+    ],
+    "market_names": [
+      {
+        "name": "a101",
+        "count": 19
+      },
+      {
+        "name": "bim",
+        "count": 16
+      },
+      {
+        "name": "migros",
+        "count": 16
+      },
+      {
+        "name": "tarim_kredi",
+        "count": 9
+      },
+      {
+        "name": "sok",
+        "count": 6
+      }
+    ],
+    "offer_price": [
+      {
+        "name": "100-125",
+        "count": 2
+      },
+      {
+        "name": "125-150",
+        "count": 5
+      },
+      {
+        "name": "150-200",
+        "count": 8
+      },
+      {
+        "name": "200-250",
+        "count": 9
+      },
+      {
+        "name": "250-300",
+        "count": 9
+      },
+      {
+        "name": "300-350",
+        "count": 5
+      },
+      {
+        "name": "350-400",
+        "count": 9
+      },
+      {
+        "name": "400-450",
+        "count": 6
+      },
+      {
+        "name": "450-500",
+        "count": 5
+      },
+      {
+        "name": "500-550",
+        "count": 4
+      },
+      {
+        "name": "550-600",
+        "count": 1
+      }
+    ]
+  }
+}

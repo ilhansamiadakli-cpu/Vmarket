@@ -1,0 +1,145 @@
+{
+  "numberOfFound": 5,
+  "searchResultType": 1,
+  "content": [
+    {
+      "id": "0B9I",
+      "title": "Teksüt Kaşar Peyniri 700 Gr",
+      "brand": "Teksüt",
+      "imageUrl": "https://cdn.marketfiyati.org.tr/sok/52481.jpg",
+      "refinedVolumeOrWeight": "700 GR",
+      "categories": [
+        "Peynir Paket",
+        "Kaşar Peyni̇ri̇",
+        "0208-kaşar Peyni̇r&tost Peyni̇r",
+        "Peynir-günlük Servis",
+        "Peynir Günlük Servis Ve Katı Yağ",
+        "Taze Kaşar",
+        "02-sütlü Mamuller",
+        "020802-taze Kaşar",
+        "Kaşar Peyniri"
+      ],
+      "main_category": "Peynir",
+      "menu_category": "Süt Ürünleri ve Kahvaltılık",
+      "productDepotInfoList": [
+        {
+          "depotId": "bim-O080",
+          "depotName": "Fatih Cad  Of  Trabzon",
+          "price": 419.0,
+          "unitPrice": "598,57 ₺/Kg",
+          "unitPriceValue": 598.5714,
+          "marketAdi": "bim",
+          "percentage": 0.0,
+          "longitude": 40.258205,
+          "latitude": 40.94,
+          "indexTime": "26.12.2026 08:23",
+          "discount": false,
+          "discountRatio": null,
+          "promotionText": null
+        }
+      ]
+    },
+    {
+      "id": "EDGE-NULL-PRICE",
+      "title": "Sütaş Kaşar Peyniri 500 Gr",
+      "brand": "Sütaş",
+      "imageUrl": "https://cdn.marketfiyati.org.tr/a101images/12000511.png",
+      "refinedVolumeOrWeight": "500 GR",
+      "categories": [
+        "Süt Ve Sütlü Mamüller",
+        "Kaşar Peynir",
+        "Peynir-günlük Servis",
+        "Taze Kaşar",
+        "Kaşar Peyniri"
+      ],
+      "main_category": "Peynir",
+      "menu_category": "Süt Ürünleri ve Kahvaltılık",
+      "productDepotInfoList": [
+        {
+          "depotId": "a101-3243",
+          "depotName": "Kalyon Of Trabzon",
+          "price": null,
+          "unitPrice": null,
+          "unitPriceValue": null,
+          "marketAdi": "a101",
+          "percentage": 0.0,
+          "longitude": 40.262703,
+          "latitude": 40.94276,
+          "indexTime": "26.12.2026 08:22",
+          "discount": false,
+          "discountRatio": null,
+          "promotionText": null
+        },
+        {
+          "depotId": "sok-5284",
+          "depotName": "Trabzon Of Kalyon",
+          "price": 360.0,
+          "unitPrice": "720,00 ₺/Kg",
+          "unitPriceValue": 720.0,
+          "marketAdi": "sok",
+          "percentage": 0.0,
+          "longitude": 40.262936,
+          "latitude": 40.94331,
+          "indexTime": "26.12.2026 08:22",
+          "discount": false,
+          "discountRatio": null,
+          "promotionText": null
+        }
+      ]
+    },
+    {
+      "id": "EDGE-STR-PRICE",
+      "title": "Tahsildaroğlu Taze Kaşar Peyniri 400 Gr",
+      "brand": null,
+      "imageUrl": null,
+      "refinedVolumeOrWeight": null,
+      "categories": [
+        "Peynır",
+        "Süt Ve Sütlü Mamüller",
+        "Peynir Paket",
+        "Gıda",
+        "Kaşar Peyni̇ri̇",
+        "Kaşar Peynir",
+        "Peynir Günlük Servis Ve Katı Yağ",
+        "Self Servıs",
+        "Taze Kaşar"
+      ],
+      "main_category": "Peynir",
+      "menu_category": "Süt Ürünleri ve Kahvaltılık",
+      "productDepotInfoList": [
+        {
+          "depotId": "a101-J698",
+          "depotName": "Fatih Cad Of Trabzon",
+          "price": "249,50",
+          "unitPrice": "622,50 ₺/Kg",
+          "unitPriceValue": 622.5,
+          "marketAdi": "a101",
+          "percentage": 0.0,
+          "longitude": 40.2596,
+          "latitude": 40.940422,
+          "indexTime": "26.12.2026 08:27",
+          "discount": null,
+          "discountRatio": null,
+          "promotionText": null
+        }
+      ]
+    },
+    {
+      "id": "EDGE-EMPTY-DEPOTS",
+      "title": "Test Kaşar Peyniri",
+      "brand": null,
+      "imageUrl": null,
+      "refinedVolumeOrWeight": null,
+      "categories": [],
+      "main_category": null,
+      "menu_category": null,
+      "productDepotInfoList": null
+    },
+    {
+      "id": "EDGE-NO-TITLE",
+      "title": null,
+      "productDepotInfoList": []
+    }
+  ],
+  "facetMap": {}
+}

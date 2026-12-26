@@ -1,0 +1,62 @@
+[
+  {
+    "id": "a101-J698",
+    "sellerName": "Fatih Cad Of Trabzon",
+    "location": {
+      "lon": 40.2596,
+      "lat": 40.940422
+    },
+    "marketName": "a101",
+    "distance": 39.08557584341915
+  },
+  {
+    "id": "bim-O080",
+    "sellerName": "Fatih Cad  Of  Trabzon",
+    "location": {
+      "lon": 40.258205,
+      "lat": 40.94
+    },
+    "marketName": "bim",
+    "distance": 107.11150353673168
+  },
+  {
+    "id": "a101-3243",
+    "sellerName": "Kalyon Of Trabzon",
+    "location": {
+      "lon": 40.262703,
+      "lat": 40.94276
+    },
+    "marketName": "a101",
+    "distance": 379.47175943232446
+  },
+  {
+    "id": "migros-8617",
+    "sellerName": "Of Trabzon M Migros",
+    "location": {
+      "lon": 40.262882,
+      "lat": 40.94291
+    },
+    "marketName": "migros",
+    "distance": 401.59982239741015
+  },
+  {
+    "id": "tarim_kredi-7451",
+    "sellerName": "Trabzon Of Irfanlı",
+    "location": {
+      "lon": 40.26331,
+      "lat": 40.942825
+    },
+    "marketName": "tarim_kredi",
+    "distance": 424.31005238091853
+  },
+  {
+    "id": "sok-5284",
+    "sellerName": "Trabzon Of Kalyon",
+    "location": {
+      "lon": 40.262936,
+      "lat": 40.94331
+    },
+    "marketName": "sok",
+    "distance": 434.6131852793907
+  }
+]
