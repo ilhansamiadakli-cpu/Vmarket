@@ -1,11 +1,21 @@
 import { CHAIN_LABELS, formatPriceTry, formatUnitPrice } from "../../core";
-import type { PriceHistoryPoint, PriceHistorySummary, ProductWithOffers } from "../../core";
-import { IconChevronLeft } from "./Icons";
+import type {
+  BasketItemView,
+  PriceHistoryPoint,
+  PriceHistorySummary,
+  ProductWithOffers,
+  UpdateBasketItemInput,
+} from "../../core";
+import { IconChevronLeft, IconMinus, IconPlus } from "./Icons";
 
 interface ProductDetailPanelProps {
   item: ProductWithOffers | null;
   history: PriceHistorySummary | null;
   historyLoading: boolean;
+  basketEntry: BasketItemView | null;
+  onAddToBasket: (productKey: string) => void;
+  onUpdateBasketItem: (input: UpdateBasketItemInput) => void;
+  onRemoveBasketItem: (itemId: string) => void;
   onBackMobile?: () => void;
 }
 
@@ -59,6 +69,10 @@ export function ProductDetailPanel({
   item,
   history,
   historyLoading,
+  basketEntry,
+  onAddToBasket,
+  onUpdateBasketItem,
+  onRemoveBasketItem,
   onBackMobile,
 }: ProductDetailPanelProps) {
   if (!item) {
@@ -71,7 +85,8 @@ export function ProductDetailPanel({
     );
   }
 
-  const { product, offers } = item;
+  const { product, offers, aktuelBadges } = item;
+  const badges = aktuelBadges ?? [];
 
   return (
     <article className="detail-panel" aria-label={product.title}>
@@ -103,6 +118,63 @@ export function ProductDetailPanel({
             {product.canonicalCategory && <span>{product.canonicalCategory}</span>}
             {history?.isFakeDiscount && (
               <span className="fake-discount-badge">Sahte İndirim</span>
+            )}
+          </div>
+          {badges.length > 0 && (
+            <div className="aktuel-badge-row">
+              {badges.map((badge) => (
+                <span key={badge.id} className="aktuel-badge">
+                  {badge.badgeLabel}
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="detail-actions">
+            {basketEntry ? (
+              <div className="qty-stepper" role="group" aria-label="Sepet adedi">
+                <button
+                  type="button"
+                  className="stepper-btn"
+                  aria-label="Adet azalt"
+                  onClick={() => {
+                    if (basketEntry.item.quantity <= 1) {
+                      onRemoveBasketItem(basketEntry.item.id);
+                    } else {
+                      onUpdateBasketItem({
+                        itemId: basketEntry.item.id,
+                        quantity: basketEntry.item.quantity - 1,
+                      });
+                    }
+                  }}
+                >
+                  <IconMinus size={13} />
+                </button>
+                <span className="stepper-value">
+                  Listede: {basketEntry.item.quantity}
+                </span>
+                <button
+                  type="button"
+                  className="stepper-btn"
+                  aria-label="Adet artır"
+                  onClick={() =>
+                    onUpdateBasketItem({
+                      itemId: basketEntry.item.id,
+                      quantity: Math.min(99, basketEntry.item.quantity + 1),
+                    })
+                  }
+                >
+                  <IconPlus size={13} />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="btn-primary btn-compact"
+                onClick={() => onAddToBasket(product.productKey)}
+              >
+                <IconPlus size={14} />
+                <span>Listeye Ekle</span>
+              </button>
             )}
           </div>
         </div>

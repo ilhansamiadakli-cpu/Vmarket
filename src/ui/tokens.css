@@ -23,6 +23,12 @@
   --status-error-bg: #fbe9e7;
   --focus-ring: #166547;
 
+  /* Rozet tokenlari */
+  --badge-aktuel-bg: #eef2ff;
+  --badge-aktuel-fg: #2b3a8c;
+  --badge-sub-bg: #fff1db;
+  --badge-sub-fg: #7a4600;
+
   /* Zincir ayirt edici tokenlar (sade, yuksek kontrast) */
   --chain-a101-bg: #e4f2f7;
   --chain-a101-fg: #0a5875;
@@ -76,6 +82,11 @@
     --status-error-bg: #311a18;
     --focus-ring: #52bc91;
 
+    --badge-aktuel-bg: #1e2440;
+    --badge-aktuel-fg: #a9b8ff;
+    --badge-sub-bg: #332614;
+    --badge-sub-fg: #f4c675;
+
     --chain-a101-bg: #142c36;
     --chain-a101-fg: #7dd3ed;
     --chain-bim-bg: #331c1b;
@@ -115,6 +126,11 @@
   --status-error: #f17469;
   --status-error-bg: #311a18;
   --focus-ring: #52bc91;
+
+  --badge-aktuel-bg: #1e2440;
+  --badge-aktuel-fg: #a9b8ff;
+  --badge-sub-bg: #332614;
+  --badge-sub-fg: #f4c675;
 
   --chain-a101-bg: #142c36;
   --chain-a101-fg: #7dd3ed;

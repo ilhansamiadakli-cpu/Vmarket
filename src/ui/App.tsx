@@ -1,10 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { isTauriRuntime, MarketRadarStore, tauriApi } from "../core";
+import { isTauriRuntime, MarketRadarStore, sortProducts, tauriApi } from "../core";
 import type { MarketRadarState } from "../core";
-import { IconClose, IconMoon, IconRefresh, IconSearch, IconSun } from "./components/Icons";
+import { BasketOptimizationPanel } from "./components/BasketOptimizationPanel";
+import { BasketView } from "./components/BasketView";
+import {
+  IconBasket,
+  IconClose,
+  IconMoon,
+  IconRefresh,
+  IconSearch,
+  IconSun,
+} from "./components/Icons";
 import { LocationSwitcher } from "./components/LocationSwitcher";
 import { ProductDetailPanel } from "./components/ProductDetailPanel";
 import { ProductList } from "./components/ProductList";
+import { SortBar } from "./components/SortBar";
 import { StatusBanner } from "./components/StatusBanner";
 import { TopQueriesGrid } from "./components/TopQueriesGrid";
 import "./App.css";
@@ -50,13 +60,18 @@ export function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isInputFocused =
-        target?.tagName === "INPUT" || target?.tagName === "TEXTAREA";
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT";
 
       if (e.key === "/" && !isInputFocused) {
         e.preventDefault();
-        searchInputRef.current?.focus();
+        if (state.activeTab !== "search") {
+          store.setActiveTab("search");
+        }
+        requestAnimationFrame(() => searchInputRef.current?.focus());
       } else if (e.key === "Escape") {
-        if (state.query.length > 0) {
+        if (state.activeTab === "search" && state.query.length > 0 && isInputFocused) {
           store.clearSearch();
           setMobileDetailOpen(false);
         }
@@ -66,17 +81,46 @@ export function App() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [state.query, store]);
+  }, [state.activeTab, state.query, store]);
+
+  const sortedProducts = useMemo(
+    () => sortProducts(state.products, state.sortMode),
+    [state.products, state.sortMode],
+  );
+
+  const basketQtyByKey = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const entry of state.basketItems) {
+      map.set(entry.product.productKey, entry.item.quantity);
+    }
+    return map;
+  }, [state.basketItems]);
 
   const selectedItem = useMemo(
     () =>
-      state.products.find((p) => p.product.productKey === state.selectedProductKey) ??
+      sortedProducts.find((p) => p.product.productKey === state.selectedProductKey) ??
       null,
-    [state.products, state.selectedProductKey],
+    [sortedProducts, state.selectedProductKey],
+  );
+
+  const selectedBasketEntry = useMemo(
+    () =>
+      selectedItem
+        ? (state.basketItems.find(
+            (b) => b.product.productKey === selectedItem.product.productKey,
+          ) ?? null)
+        : null,
+    [selectedItem, state.basketItems],
   );
 
   const hasSearched = state.query.trim().length >= 2;
-  const isBusy = state.isSearching || state.isBootstrapping;
+  const isBusy =
+    state.isSearching ||
+    state.isBootstrapping ||
+    state.isOptimizing ||
+    state.isRefreshingBasket;
+
+  const basketCount = state.basketItems.length;
 
   const handleSelectProduct = (productKey: string) => {
     void store.selectProduct(productKey);
@@ -84,13 +128,20 @@ export function App() {
   };
 
   const handleSelectTopQuery = (q: string) => {
+    store.setActiveTab("search");
     void store.searchNow(q, false);
     setMobileDetailOpen(false);
   };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    store.setActiveTab("search");
     void store.searchNow(state.query, false);
+    setMobileDetailOpen(false);
+  };
+
+  const handleSwitchTab = (tab: "search" | "basket") => {
+    store.setActiveTab(tab);
     setMobileDetailOpen(false);
   };
 
@@ -103,16 +154,41 @@ export function App() {
 
       <header className="app-header">
         <div className="brand-group">
-          <h1 className="brand-title">Market Radar</h1>
+          <h1 className="brand-title">Vmarket</h1>
           {state.isWebPreview && (
             <span className="cache-meta">Tarayıcı önizlemesi</span>
           )}
-          {!state.isWebPreview && state.fromCache && hasSearched && (
-            <span className="cache-meta">
-              {state.isStale ? "Eski önbellek" : "Önbellek"}
-            </span>
-          )}
+          {!state.isWebPreview &&
+            state.activeTab === "search" &&
+            state.fromCache &&
+            hasSearched && (
+              <span className="cache-meta">
+                {state.isStale ? "Eski önbellek" : "Önbellek"}
+              </span>
+            )}
         </div>
+
+        <nav className="desktop-nav" aria-label="Ana görünüm">
+          <button
+            type="button"
+            className={`nav-tab ${state.activeTab === "search" ? "is-active" : ""}`}
+            aria-current={state.activeTab === "search" ? "page" : undefined}
+            onClick={() => handleSwitchTab("search")}
+          >
+            <IconSearch size={14} />
+            <span>Arama</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-tab ${state.activeTab === "basket" ? "is-active" : ""}`}
+            aria-current={state.activeTab === "basket" ? "page" : undefined}
+            onClick={() => handleSwitchTab("basket")}
+          >
+            <IconBasket size={14} />
+            <span>Market Defteri</span>
+            {basketCount > 0 && <span className="nav-count">{basketCount}</span>}
+          </button>
+        </nav>
 
         <div className="header-actions">
           <LocationSwitcher
@@ -143,87 +219,158 @@ export function App() {
         />
       )}
 
-      <main className={`workspace ${mobileDetailOpen && selectedItem ? "has-mobile-detail" : ""}`}>
-        <section className="left-pane" aria-label="Arama ve ürün listesi">
-          <form className="search-bar-wrap" onSubmit={handleSearchSubmit}>
-            <div className="search-bar">
-              <IconSearch size={16} />
-              <input
-                ref={searchInputRef}
-                type="search"
-                className="search-input"
-                placeholder="Ürün ara (ör. kaşar peyniri)"
-                aria-label="Ürün ara"
-                value={state.query}
-                onChange={(e) => store.setQuery(e.target.value)}
-                disabled={state.isWebPreview}
-              />
-              {state.query.length > 0 ? (
+      {state.activeTab === "search" ? (
+        <main
+          className={`workspace ${mobileDetailOpen && selectedItem ? "has-mobile-detail" : ""}`}
+        >
+          <section className="left-pane" aria-label="Arama ve ürün listesi">
+            <form className="search-bar-wrap" onSubmit={handleSearchSubmit}>
+              <div className="search-bar">
+                <IconSearch size={16} />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  role="searchbox"
+                  inputMode="search"
+                  enterKeyHint="search"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="search-input"
+                  placeholder="Ürün ara (ör. kaşar peyniri)"
+                  aria-label="Ürün ara"
+                  value={state.query}
+                  onChange={(e) => store.setQuery(e.target.value)}
+                  disabled={state.isWebPreview}
+                />
+                {state.query.length > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label="Fiyatları yenile"
+                      onClick={() => void store.searchNow(state.query, true)}
+                      disabled={state.isSearching}
+                    >
+                      <IconRefresh size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      aria-label="Aramayı temizle"
+                      onClick={() => {
+                        store.clearSearch();
+                        setMobileDetailOpen(false);
+                      }}
+                    >
+                      <IconClose size={15} />
+                    </button>
+                  </>
+                ) : (
+                  <span className="kbd-hint" aria-hidden="true">
+                    /
+                  </span>
+                )}
+              </div>
+            </form>
+
+            <div className="left-content">
+              {state.isWebPreview ? (
+                <section className="empty-state">
+                  <h2 className="empty-title">Tauri masaüstü veya Android içinde açın</h2>
+                  <p className="empty-text">
+                    Canlı market araması ve yerel SQLite önbelleği Tauri çekirdeği üzerinden çalışır.
+                  </p>
+                </section>
+              ) : hasSearched ? (
                 <>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label="Fiyatları yenile"
-                    onClick={() => void store.searchNow(state.query, true)}
-                    disabled={state.isSearching}
-                  >
-                    <IconRefresh size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-button"
-                    aria-label="Aramayı temizle"
-                    onClick={() => {
-                      store.clearSearch();
-                      setMobileDetailOpen(false);
-                    }}
-                  >
-                    <IconClose size={15} />
-                  </button>
+                  {sortedProducts.length > 0 && (
+                    <SortBar
+                      mode={state.sortMode}
+                      count={sortedProducts.length}
+                      onChange={(mode) => store.setSortMode(mode)}
+                    />
+                  )}
+                  <ProductList
+                    products={sortedProducts}
+                    selectedProductKey={state.selectedProductKey}
+                    basketQtyByKey={basketQtyByKey}
+                    isLoading={state.isSearching}
+                    hasSearched={hasSearched}
+                    onSelect={handleSelectProduct}
+                    onAddToBasket={(key) => void store.addToBasket(key, 1)}
+                  />
                 </>
               ) : (
-                <span className="kbd-hint" aria-hidden="true">
-                  /
-                </span>
+                <TopQueriesGrid
+                  items={state.topQueries}
+                  hasActiveProfile={state.activeProfile !== null}
+                  onSelectQuery={handleSelectTopQuery}
+                />
               )}
             </div>
-          </form>
+          </section>
 
-          <div className="left-content">
-            {state.isWebPreview ? (
-              <section className="empty-state">
-                <h2 className="empty-title">Tauri masaüstü veya Android içinde açın</h2>
-                <p className="empty-text">
-                  Canlı market araması ve yerel SQLite önbelleği Tauri çekirdeği üzerinden çalışır.
-                </p>
-              </section>
-            ) : hasSearched ? (
-              <ProductList
-                products={state.products}
-                selectedProductKey={state.selectedProductKey}
-                isLoading={state.isSearching}
-                hasSearched={hasSearched}
-                onSelect={handleSelectProduct}
+          <section className="right-pane" aria-label="Seçili ürün detayı">
+            <ProductDetailPanel
+              item={selectedItem}
+              history={state.selectedHistory}
+              historyLoading={state.historyLoading}
+              basketEntry={selectedBasketEntry}
+              onAddToBasket={(key) => void store.addToBasket(key, 1)}
+              onUpdateBasketItem={(input) => void store.updateBasketItem(input)}
+              onRemoveBasketItem={(id) => void store.removeBasketItem(id)}
+              onBackMobile={() => setMobileDetailOpen(false)}
+            />
+          </section>
+        </main>
+      ) : (
+        <main className="workspace workspace-basket">
+          <section className="left-pane basket-left-pane" aria-label="Alışveriş listesi">
+            <div className="left-content">
+              <BasketView
+                items={state.basketItems}
+                isRefreshing={state.isRefreshingBasket}
+                onUpdate={(input) => store.updateBasketItem(input)}
+                onRemove={(id) => store.removeBasketItem(id)}
+                onClearChecked={() => store.clearCheckedBasketItems()}
+                onRefreshPrices={() => store.refreshBasketPrices()}
+                onGoSearch={() => handleSwitchTab("search")}
               />
-            ) : (
-              <TopQueriesGrid
-                items={state.topQueries}
-                hasActiveProfile={state.activeProfile !== null}
-                onSelectQuery={handleSelectTopQuery}
-              />
-            )}
-          </div>
-        </section>
+            </div>
+          </section>
 
-        <section className="right-pane" aria-label="Seçili ürün detayı">
-          <ProductDetailPanel
-            item={selectedItem}
-            history={state.selectedHistory}
-            historyLoading={state.historyLoading}
-            onBackMobile={() => setMobileDetailOpen(false)}
-          />
-        </section>
-      </main>
+          <section className="right-pane basket-right-pane" aria-label="Sepet optimizasyonu">
+            <BasketOptimizationPanel
+              optimization={state.optimization}
+              settings={state.optimizerSettings}
+              isOptimizing={state.isOptimizing}
+              hasActiveProfile={state.activeProfile !== null}
+              onSaveSettings={(input) => store.saveOptimizerSettings(input)}
+            />
+          </section>
+        </main>
+      )}
+
+      <nav className="mobile-bottom-nav" aria-label="Alt gezinme">
+        <button
+          type="button"
+          className={`mobile-nav-btn ${state.activeTab === "search" ? "is-active" : ""}`}
+          aria-current={state.activeTab === "search" ? "page" : undefined}
+          onClick={() => handleSwitchTab("search")}
+        >
+          <IconSearch size={16} />
+          <span>Arama</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${state.activeTab === "basket" ? "is-active" : ""}`}
+          aria-current={state.activeTab === "basket" ? "page" : undefined}
+          onClick={() => handleSwitchTab("basket")}
+        >
+          <IconBasket size={16} />
+          <span>Defter{basketCount > 0 ? ` (${basketCount})` : ""}</span>
+        </button>
+      </nav>
     </div>
   );
 }
