@@ -347,11 +347,14 @@ fn list_snapshots_sync(backups_dir: &Path) -> Result<Vec<BackupSnapshotMeta>, Ap
 
 fn prune_old_snapshots_sync(backups_dir: &Path, max_snapshots: usize) -> Result<(), AppError> {
     let limit = max_snapshots.clamp(1, 50);
-    let snapshots = list_snapshots_sync(backups_dir)?;
-    if snapshots.len() <= limit {
+    let auto_snapshots: Vec<BackupSnapshotMeta> = list_snapshots_sync(backups_dir)?
+        .into_iter()
+        .filter(|snap| snap.kind == "auto")
+        .collect();
+    if auto_snapshots.len() <= limit {
         return Ok(());
     }
-    for stale in snapshots.into_iter().skip(limit) {
+    for stale in auto_snapshots.into_iter().skip(limit) {
         let _ = std::fs::remove_file(backups_dir.join(&stale.id));
     }
     Ok(())
@@ -491,12 +494,20 @@ mod tests {
         )
         .expect("write prefs");
 
-        let s1 = service.create_snapshot(Some("manual")).await.expect("s1");
-        let s2 = service.create_snapshot(Some("manual")).await.expect("s2");
+        let s1 = service.create_snapshot(Some("auto")).await.expect("s1");
+        rewrite_snapshot_exported_at(&service.backups_dir, &s1.id, "2026-12-27T10:00:00Z");
+        let s2 = service.create_snapshot(Some("auto")).await.expect("s2");
+        rewrite_snapshot_exported_at(&service.backups_dir, &s2.id, "2026-12-27T11:00:00Z");
         let s3 = service.create_snapshot(Some("auto")).await.expect("s3");
 
         let list = service.list_snapshots().await.expect("list snapshots");
-        assert_eq!(list.len(), 2, "max_snapshots=2 rotasyonu en eskiyi silmeli");
+        assert_eq!(
+            list.len(),
+            2,
+            "max_snapshots=2 rotasyonu yalnizca en eski auto snapshot'i silmeli"
+        );
+        assert!(!list.iter().any(|s| s.id == s1.id));
+        assert!(list.iter().any(|s| s.id == s2.id));
         assert!(list.iter().any(|s| s.id == s3.id));
         assert_eq!(s3.kind, "auto");
         assert_eq!(s3.basket_items_count, 1);
@@ -664,6 +675,88 @@ mod tests {
             repo.list_location_profiles().await.expect("profiles").len(),
             1
         );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    fn rewrite_snapshot_exported_at(backups_dir: &Path, snapshot_id: &str, exported_at: &str) {
+        let path = backups_dir.join(snapshot_id);
+        let raw = std::fs::read_to_string(&path).expect("read snapshot json");
+        let mut payload: LocalBackupPayload =
+            serde_json::from_str(&raw).expect("parse snapshot json");
+        payload.exported_at = exported_at.to_string();
+        let updated = serde_json::to_string_pretty(&payload).expect("serialize snapshot json");
+        std::fs::write(&path, updated).expect("write snapshot json");
+    }
+
+    #[tokio::test]
+    async fn auto_backup_rotation_preserves_manual_snapshots() {
+        let temp_dir = make_temp_dir();
+        let repo = Arc::new(SqliteRepository::open_in_memory().expect("db"));
+        seed_repo(&repo).await;
+
+        let service = BackupService::new(repo, &temp_dir);
+        write_settings_sync(
+            &service.prefs_path,
+            &BackupSettings {
+                auto_backup_enabled: true,
+                max_snapshots: 2,
+            },
+        )
+        .expect("write prefs");
+
+        let manual = service
+            .create_snapshot(Some("manual"))
+            .await
+            .expect("manual snap");
+        rewrite_snapshot_exported_at(&service.backups_dir, &manual.id, "2026-12-27T10:00:00Z");
+
+        let auto1 = service
+            .create_snapshot(Some("auto"))
+            .await
+            .expect("auto1 snap");
+        rewrite_snapshot_exported_at(&service.backups_dir, &auto1.id, "2026-12-27T11:00:00Z");
+
+        let auto2 = service
+            .create_snapshot(Some("auto"))
+            .await
+            .expect("auto2 snap");
+
+        let list_after_2_auto = service.list_snapshots().await.expect("list after 2 auto");
+        assert!(
+            list_after_2_auto.iter().any(|s| s.id == manual.id),
+            "manual snapshot otomatik rotasyonla silinmemeli"
+        );
+        assert!(list_after_2_auto.iter().any(|s| s.id == auto1.id));
+        assert!(list_after_2_auto.iter().any(|s| s.id == auto2.id));
+        assert_eq!(list_after_2_auto.len(), 3);
+
+        // Ucuncu auto snapshot geldiginde yalnizca en eski auto (auto1) budanmali, manual korunmali
+        rewrite_snapshot_exported_at(&service.backups_dir, &auto2.id, "2026-12-27T12:00:00Z");
+        let auto3 = service
+            .create_snapshot(Some("auto"))
+            .await
+            .expect("auto3 snap");
+
+        let list_after_3_auto = service.list_snapshots().await.expect("list after 3 auto");
+        assert!(
+            list_after_3_auto.iter().any(|s| s.id == manual.id),
+            "manual snapshot 3. auto snapshot sonrasinda da korunmali"
+        );
+        assert_eq!(
+            list_after_3_auto
+                .iter()
+                .filter(|s| s.kind == "auto")
+                .count(),
+            2,
+            "auto snapshot sayisi max_snapshots=2 ile sinirli kalmali"
+        );
+        assert!(
+            !list_after_3_auto.iter().any(|s| s.id == auto1.id),
+            "en eski auto snapshot budanmali"
+        );
+        assert!(list_after_3_auto.iter().any(|s| s.id == auto2.id));
+        assert!(list_after_3_auto.iter().any(|s| s.id == auto3.id));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

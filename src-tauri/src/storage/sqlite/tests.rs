@@ -1246,3 +1246,171 @@
             .expect("b3");
         assert_eq!(b3.item.quantity, 99, "10 + 95 degeri 99'a sinirlanmali");
     }
+
+    #[tokio::test]
+    async fn backup_merge_does_not_overwrite_newer_local_records_with_older_backup() {
+        use crate::services::backup::BackupService;
+
+        let repo = Arc::new(SqliteRepository::open_in_memory().expect("db"));
+        let t10 = "2026-12-27T10:00:00Z";
+        let t12 = "2026-12-27T12:00:00Z";
+
+        repo.upsert_location_profile(LocationProfile {
+            id: "loc-of".to_string(),
+            label: "Trabzon / Of (Eski)".to_string(),
+            city: "Trabzon".to_string(),
+            district: "Of".to_string(),
+            latitude: 40.9476,
+            longitude: 40.2694,
+            radius_km: 5.0,
+            is_active: true,
+            created_at: t10.to_string(),
+            updated_at: t10.to_string(),
+        })
+        .await
+        .expect("profile t10");
+
+        let mut prod = sample_product("p-lww", "Sutas Sut 1 L");
+        prod.first_seen_at = t10.to_string();
+        prod.updated_at = t10.to_string();
+        repo.upsert_products(&[prod]).await.expect("product t10");
+
+        let item = repo
+            .add_basket_item("p-lww", 1, Some("Eski not"))
+            .await
+            .expect("basket t10");
+        let item_id = item.id.clone();
+        repo.run_blocking(move |conn| {
+            conn.execute(
+                "UPDATE basket_items SET created_at = ?2, updated_at = ?2 WHERE id = ?1",
+                params![item_id, t10],
+            )
+            .map_err(map_db_err)?;
+            Ok(())
+        })
+        .await
+        .expect("stamp basket t10");
+
+        repo.save_optimizer_settings(OptimizerSettings {
+            max_stores: 2,
+            min_savings_try: 50.0,
+            updated_at: t10.to_string(),
+        })
+        .await
+        .expect("settings t10");
+
+        let tmp_dir = std::env::temp_dir().join(format!("vmarket-lww-test-{}", ulid::Ulid::new()));
+        let backup_service = BackupService::new(repo.clone(), &tmp_dir);
+        let backup_10_json = backup_service.export_json().await.expect("export t10");
+
+        // Yerelde 12:00 zaman damgasiyla daha yeni degerlere guncelle
+        repo.upsert_location_profile(LocationProfile {
+            id: "loc-of".to_string(),
+            label: "Trabzon / Of (Guncel)".to_string(),
+            city: "Trabzon".to_string(),
+            district: "Of".to_string(),
+            latitude: 40.9476,
+            longitude: 40.2694,
+            radius_km: 8.0,
+            is_active: true,
+            created_at: t10.to_string(),
+            updated_at: t12.to_string(),
+        })
+        .await
+        .expect("profile t12");
+
+        repo.update_basket_item(&item.id, Some(5), Some(Some("Guncel not".to_string())), None)
+            .await
+            .expect("basket t12");
+        let item_id_t12 = item.id.clone();
+        repo.run_blocking(move |conn| {
+            conn.execute(
+                "UPDATE basket_items SET updated_at = ?2 WHERE id = ?1",
+                params![item_id_t12, t12],
+            )
+            .map_err(map_db_err)?;
+            Ok(())
+        })
+        .await
+        .expect("stamp basket t12");
+
+        repo.save_optimizer_settings(OptimizerSettings {
+            max_stores: 4,
+            min_savings_try: 90.0,
+            updated_at: t12.to_string(),
+        })
+        .await
+        .expect("settings t12");
+
+        // 10:00 yedeğini Merge modunda içeri aktar
+        backup_service
+            .import_json(&backup_10_json)
+            .await
+            .expect("merge import t10");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        let basket = repo.list_basket_items(None).await.expect("basket after");
+        assert_eq!(basket.len(), 1);
+        assert_eq!(
+            basket[0].item.quantity, 5,
+            "eski yedek güncel quantity=5 değerini ezmemeli"
+        );
+        assert_eq!(basket[0].item.updated_at, t12);
+
+        let settings = repo.get_optimizer_settings().await.expect("settings after");
+        assert_eq!(
+            settings.max_stores, 4,
+            "eski yedek güncel max_stores=4 değerini ezmemeli"
+        );
+        assert_eq!(settings.updated_at, t12);
+
+        let profiles = repo.list_location_profiles().await.expect("profiles after");
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(
+            profiles[0].label, "Trabzon / Of (Guncel)",
+            "eski yedek güncel konum profilini ezmemeli"
+        );
+        assert_eq!(profiles[0].updated_at, t12);
+    }
+
+    #[tokio::test]
+    async fn backup_restore_preserves_top_queries_not_in_basket_or_templates() {
+        use crate::services::backup::BackupService;
+
+        let src_repo = Arc::new(SqliteRepository::open_in_memory().expect("src db"));
+        src_repo
+            .upsert_products(&[sample_product("p-top-only", "Pinar Labne 300 Gr")])
+            .await
+            .expect("product");
+
+        src_repo
+            .record_query_interaction(
+                "pinar labne 300 gr",
+                "Pinar Labne 300 Gr",
+                Some("p-top-only"),
+                InteractionKind::View,
+            )
+            .await
+            .expect("record view");
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("vmarket-topq-test-{}", ulid::Ulid::new()));
+        let json = BackupService::new(src_repo, &tmp_dir)
+            .export_json()
+            .await
+            .expect("export json");
+
+        let dst_repo = Arc::new(SqliteRepository::open_in_memory().expect("dst db"));
+        BackupService::new(dst_repo.clone(), &tmp_dir)
+            .import_json(&json)
+            .await
+            .expect("import json");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        let top = dst_repo.get_top_queries(20).await.expect("get top queries");
+        let found = top
+            .iter()
+            .find(|q| q.normalized_query == "pinar labne 300 gr")
+            .expect("sepette/sablonda olmayan top_query yedek sonrasi korunmali");
+        assert_eq!(found.canonical_product_key.as_deref(), Some("p-top-only"));
+    }

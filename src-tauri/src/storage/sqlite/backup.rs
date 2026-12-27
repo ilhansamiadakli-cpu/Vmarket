@@ -33,7 +33,7 @@ impl SqliteRepository {
                 location_profiles.push(row.map_err(map_db_err)?);
             }
 
-            // 2. Yalnizca basket_items ve basket_template_items tarafindan referans verilen urunler
+            // 2. Yalnizca basket_items, basket_template_items ve top_queries tarafindan referans verilen urunler
             let mut prod_stmt = conn
                 .prepare(
                     "SELECT product_key, barcode, title, brand, canonical_name, canonical_category,
@@ -44,6 +44,8 @@ impl SqliteRepository {
                          SELECT product_key FROM basket_items
                          UNION
                          SELECT product_key FROM basket_template_items
+                         UNION
+                         SELECT canonical_product_key FROM top_queries WHERE canonical_product_key IS NOT NULL
                      )
                      ORDER BY product_key ASC",
                 )
@@ -227,27 +229,50 @@ impl SqliteRepository {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_db_err)?;
+            let is_merge = mode == BackupImportMode::Merge;
 
             // 1. Urunler (FK hedefi — ON CONFLICT DO UPDATE, INSERT OR REPLACE kullanilmaz)
+            let product_sql = if is_merge {
+                "INSERT INTO products (
+                    product_key, barcode, title, brand, canonical_name, canonical_category,
+                    unit_type, net_quantity, pack_count, image_url, source_adapter,
+                    first_seen_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                ON CONFLICT(product_key) DO UPDATE SET
+                    barcode = COALESCE(excluded.barcode, products.barcode),
+                    title = excluded.title,
+                    brand = COALESCE(excluded.brand, products.brand),
+                    canonical_name = excluded.canonical_name,
+                    canonical_category = COALESCE(excluded.canonical_category, products.canonical_category),
+                    unit_type = excluded.unit_type,
+                    net_quantity = COALESCE(excluded.net_quantity, products.net_quantity),
+                    pack_count = excluded.pack_count,
+                    image_url = COALESCE(excluded.image_url, products.image_url),
+                    source_adapter = excluded.source_adapter,
+                    updated_at = excluded.updated_at
+                WHERE excluded.updated_at >= products.updated_at"
+            } else {
+                "INSERT INTO products (
+                    product_key, barcode, title, brand, canonical_name, canonical_category,
+                    unit_type, net_quantity, pack_count, image_url, source_adapter,
+                    first_seen_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                ON CONFLICT(product_key) DO UPDATE SET
+                    barcode = COALESCE(excluded.barcode, products.barcode),
+                    title = excluded.title,
+                    brand = COALESCE(excluded.brand, products.brand),
+                    canonical_name = excluded.canonical_name,
+                    canonical_category = COALESCE(excluded.canonical_category, products.canonical_category),
+                    unit_type = excluded.unit_type,
+                    net_quantity = COALESCE(excluded.net_quantity, products.net_quantity),
+                    pack_count = excluded.pack_count,
+                    image_url = COALESCE(excluded.image_url, products.image_url),
+                    source_adapter = excluded.source_adapter,
+                    updated_at = excluded.updated_at"
+            };
             for p in &payload.products {
                 tx.execute(
-                    "INSERT INTO products (
-                        product_key, barcode, title, brand, canonical_name, canonical_category,
-                        unit_type, net_quantity, pack_count, image_url, source_adapter,
-                        first_seen_at, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-                    ON CONFLICT(product_key) DO UPDATE SET
-                        barcode = COALESCE(excluded.barcode, products.barcode),
-                        title = excluded.title,
-                        brand = COALESCE(excluded.brand, products.brand),
-                        canonical_name = excluded.canonical_name,
-                        canonical_category = COALESCE(excluded.canonical_category, products.canonical_category),
-                        unit_type = excluded.unit_type,
-                        net_quantity = COALESCE(excluded.net_quantity, products.net_quantity),
-                        pack_count = excluded.pack_count,
-                        image_url = COALESCE(excluded.image_url, products.image_url),
-                        source_adapter = excluded.source_adapter,
-                        updated_at = excluded.updated_at",
+                    product_sql,
                     params![
                         p.product_key,
                         p.barcode,
@@ -279,40 +304,60 @@ impl SqliteRepository {
             let mut activated_from_backup = false;
             let mut imported_profiles = 0usize;
 
+            let profile_sql = if is_merge {
+                "INSERT INTO location_profiles (
+                    id, label, city, district, latitude, longitude, radius_km,
+                    is_active, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                ON CONFLICT(id) DO UPDATE SET
+                    label = excluded.label,
+                    city = excluded.city,
+                    district = excluded.district,
+                    latitude = excluded.latitude,
+                    longitude = excluded.longitude,
+                    radius_km = excluded.radius_km,
+                    updated_at = excluded.updated_at
+                WHERE excluded.updated_at >= location_profiles.updated_at"
+            } else {
+                "INSERT INTO location_profiles (
+                    id, label, city, district, latitude, longitude, radius_km,
+                    is_active, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                ON CONFLICT(id) DO UPDATE SET
+                    label = excluded.label,
+                    city = excluded.city,
+                    district = excluded.district,
+                    latitude = excluded.latitude,
+                    longitude = excluded.longitude,
+                    radius_km = excluded.radius_km,
+                    updated_at = excluded.updated_at"
+            };
             for prof in &payload.location_profiles {
                 let will_be_active =
                     !has_existing_active && prof.is_active && !activated_from_backup;
                 if will_be_active {
                     activated_from_backup = true;
                 }
-                tx.execute(
-                    "INSERT INTO location_profiles (
-                        id, label, city, district, latitude, longitude, radius_km,
-                        is_active, created_at, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-                    ON CONFLICT(id) DO UPDATE SET
-                        label = excluded.label,
-                        city = excluded.city,
-                        district = excluded.district,
-                        latitude = excluded.latitude,
-                        longitude = excluded.longitude,
-                        radius_km = excluded.radius_km,
-                        updated_at = excluded.updated_at",
-                    params![
-                        prof.id,
-                        prof.label,
-                        prof.city,
-                        prof.district,
-                        prof.latitude,
-                        prof.longitude,
-                        prof.radius_km.clamp(1.0, 50.0),
-                        if will_be_active { 1 } else { 0 },
-                        prof.created_at,
-                        prof.updated_at
-                    ],
-                )
-                .map_err(map_db_err)?;
-                imported_profiles += 1;
+                let changed = tx
+                    .execute(
+                        profile_sql,
+                        params![
+                            prof.id,
+                            prof.label,
+                            prof.city,
+                            prof.district,
+                            prof.latitude,
+                            prof.longitude,
+                            prof.radius_km.clamp(1.0, 50.0),
+                            if will_be_active { 1 } else { 0 },
+                            prof.created_at,
+                            prof.updated_at
+                        ],
+                    )
+                    .map_err(map_db_err)?;
+                if changed > 0 {
+                    imported_profiles += 1;
+                }
             }
 
             // 3. Aktif Market Defteri ve sablonlar
@@ -349,81 +394,114 @@ impl SqliteRepository {
                     .map_err(map_db_err)?;
             }
 
+            let basket_sql = if is_merge {
+                "INSERT INTO basket_items (
+                    id, product_key, quantity, note, is_checked, sort_order,
+                    created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                ON CONFLICT(product_key) DO UPDATE SET
+                    quantity = excluded.quantity,
+                    note = COALESCE(excluded.note, basket_items.note),
+                    is_checked = excluded.is_checked,
+                    sort_order = excluded.sort_order,
+                    updated_at = excluded.updated_at
+                WHERE excluded.updated_at >= basket_items.updated_at"
+            } else {
+                "INSERT INTO basket_items (
+                    id, product_key, quantity, note, is_checked, sort_order,
+                    created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                ON CONFLICT(product_key) DO UPDATE SET
+                    quantity = excluded.quantity,
+                    note = COALESCE(excluded.note, basket_items.note),
+                    is_checked = excluded.is_checked,
+                    sort_order = excluded.sort_order,
+                    updated_at = excluded.updated_at"
+            };
             let mut imported_basket_items = 0usize;
             for item in &payload.basket_items {
-                tx.execute(
-                    "INSERT INTO basket_items (
-                        id, product_key, quantity, note, is_checked, sort_order,
-                        created_at, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                    ON CONFLICT(product_key) DO UPDATE SET
-                        quantity = excluded.quantity,
-                        note = COALESCE(excluded.note, basket_items.note),
-                        is_checked = excluded.is_checked,
-                        sort_order = excluded.sort_order,
-                        updated_at = excluded.updated_at",
-                    params![
-                        item.id,
-                        item.product_key,
-                        i64::from(item.quantity.clamp(1, 99)),
-                        item.note,
-                        if item.is_checked { 1 } else { 0 },
-                        item.sort_order,
-                        item.created_at,
-                        item.updated_at
-                    ],
-                )
-                .map_err(map_db_err)?;
-                tx.execute(
-                    "DELETE FROM sync_tombstones WHERE entity_type = 'basket_item' AND entity_id = ?1",
-                    params![item.id],
-                )
-                .map_err(map_db_err)?;
-                imported_basket_items += 1;
-            }
-
-            // 4. Sablonlar ve alt kalemleri
-            let mut imported_templates = 0usize;
-            for tpl in &payload.basket_templates {
-                tx.execute(
-                    "INSERT INTO basket_templates (
-                        id, name, sort_order, created_at, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5)
-                    ON CONFLICT(id) DO UPDATE SET
-                        name = excluded.name,
-                        sort_order = excluded.sort_order,
-                        updated_at = excluded.updated_at",
-                    params![
-                        tpl.id,
-                        tpl.name,
-                        tpl.sort_order,
-                        tpl.created_at,
-                        tpl.updated_at
-                    ],
-                )
-                .map_err(map_db_err)?;
-
-                for item in &tpl.items {
-                    tx.execute(
-                        "INSERT INTO basket_template_items (
-                            id, template_id, product_key, quantity, note, sort_order
-                        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                        ON CONFLICT(template_id, product_key) DO UPDATE SET
-                            quantity = excluded.quantity,
-                            note = COALESCE(excluded.note, basket_template_items.note),
-                            sort_order = excluded.sort_order",
+                let changed = tx
+                    .execute(
+                        basket_sql,
                         params![
                             item.id,
-                            tpl.id,
                             item.product_key,
                             i64::from(item.quantity.clamp(1, 99)),
                             item.note,
-                            item.sort_order
+                            if item.is_checked { 1 } else { 0 },
+                            item.sort_order,
+                            item.created_at,
+                            item.updated_at
                         ],
                     )
                     .map_err(map_db_err)?;
+                if !is_merge || changed > 0 {
+                    tx.execute(
+                        "DELETE FROM sync_tombstones WHERE entity_type = 'basket_item' AND entity_id = ?1",
+                        params![item.id],
+                    )
+                    .map_err(map_db_err)?;
+                    imported_basket_items += 1;
                 }
-                imported_templates += 1;
+            }
+
+            // 4. Sablonlar ve alt kalemleri
+            let template_sql = if is_merge {
+                "INSERT INTO basket_templates (
+                    id, name, sort_order, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    sort_order = excluded.sort_order,
+                    updated_at = excluded.updated_at
+                WHERE excluded.updated_at >= basket_templates.updated_at"
+            } else {
+                "INSERT INTO basket_templates (
+                    id, name, sort_order, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    sort_order = excluded.sort_order,
+                    updated_at = excluded.updated_at"
+            };
+            let mut imported_templates = 0usize;
+            for tpl in &payload.basket_templates {
+                let changed = tx
+                    .execute(
+                        template_sql,
+                        params![
+                            tpl.id,
+                            tpl.name,
+                            tpl.sort_order,
+                            tpl.created_at,
+                            tpl.updated_at
+                        ],
+                    )
+                    .map_err(map_db_err)?;
+
+                if !is_merge || changed > 0 {
+                    for item in &tpl.items {
+                        tx.execute(
+                            "INSERT INTO basket_template_items (
+                                id, template_id, product_key, quantity, note, sort_order
+                            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                            ON CONFLICT(template_id, product_key) DO UPDATE SET
+                                quantity = excluded.quantity,
+                                note = COALESCE(excluded.note, basket_template_items.note),
+                                sort_order = excluded.sort_order",
+                            params![
+                                item.id,
+                                tpl.id,
+                                item.product_key,
+                                i64::from(item.quantity.clamp(1, 99)),
+                                item.note,
+                                item.sort_order
+                            ],
+                        )
+                        .map_err(map_db_err)?;
+                    }
+                    imported_templates += 1;
+                }
             }
 
             // 5. Optimizasyon ayarlari
@@ -438,13 +516,24 @@ impl SqliteRepository {
                 } else {
                     50.0
                 };
-                tx.execute(
+                let settings_sql = if is_merge {
                     "INSERT INTO optimizer_settings (id, max_stores, min_savings_try, updated_at)
                      VALUES ('default', ?1, ?2, ?3)
                      ON CONFLICT(id) DO UPDATE SET
                          max_stores = excluded.max_stores,
                          min_savings_try = excluded.min_savings_try,
-                         updated_at = excluded.updated_at",
+                         updated_at = excluded.updated_at
+                     WHERE excluded.updated_at >= optimizer_settings.updated_at"
+                } else {
+                    "INSERT INTO optimizer_settings (id, max_stores, min_savings_try, updated_at)
+                     VALUES ('default', ?1, ?2, ?3)
+                     ON CONFLICT(id) DO UPDATE SET
+                         max_stores = excluded.max_stores,
+                         min_savings_try = excluded.min_savings_try,
+                         updated_at = excluded.updated_at"
+                };
+                tx.execute(
+                    settings_sql,
                     params![i64::from(settings.max_stores.clamp(1, 4)), min_savings, updated_at],
                 )
                 .map_err(map_db_err)?;
