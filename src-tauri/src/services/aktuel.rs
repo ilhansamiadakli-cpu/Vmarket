@@ -1,11 +1,11 @@
 use crate::adapters::{fetch_aktuel_partial, AktuelSourceAdapter};
 use crate::domain::models::{
-    AktuelBadge, AktuelDeal, AktuelRefreshSummary, AktuelSyncState, BasketItemView,
-    ProductWithOffers, UnitType,
+    AktuelBadge, AktuelDeal, AktuelListResponse, AktuelRefreshSummary, AktuelSyncState,
+    BasketItemView, MarketChain, Product, ProductWithOffers, UnitType,
 };
 use crate::domain::normalizer::fold_turkish_ascii;
 use crate::domain::optimizer::extract_core_keywords;
-use crate::error::AppError;
+use crate::error::{AppError, ErrorCode};
 use crate::storage::StorageRepository;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use std::sync::Arc;
@@ -120,6 +120,178 @@ impl AktuelService {
             from_cache: succeeded == 0,
             warnings: batch.warnings,
         })
+    }
+
+    pub async fn list_deals(
+        &self,
+        chain: Option<MarketChain>,
+    ) -> Result<AktuelListResponse, AppError> {
+        let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+        let mut deals = self.repo.list_active_aktuel_deals(&today).await?;
+        if let Some(target_chain) = chain {
+            deals.retain(|d| d.chain == target_chain);
+        }
+        let sync_states = self.repo.list_aktuel_sync_states().await?;
+        Ok(AktuelListResponse { deals, sync_states })
+    }
+
+    /// Secenek A: Bir aktuel firsati once yerel katalogda yuksek guvenli eslesen bir urune baglar;
+    /// eslesme yoksa `aktuel:<chain>:<ref>` anahtariyla `products` tablosuna ekler.
+    pub async fn resolve_or_upsert_aktuel_product(
+        &self,
+        deal_id: &str,
+    ) -> Result<String, AppError> {
+        let deal = self
+            .repo
+            .get_aktuel_deal_by_id(deal_id)
+            .await?
+            .ok_or_else(|| {
+                AppError::new(
+                    ErrorCode::OptPartialStock,
+                    "Aktüel fırsat bulunamadı",
+                    false,
+                )
+                .with_source("aktuel")
+            })?;
+
+        let active_profile_id = self
+            .repo
+            .get_active_location_profile()
+            .await?
+            .map(|p| p.id)
+            .unwrap_or_default();
+
+        let d_brand = deal
+            .brand
+            .as_deref()
+            .map(fold_turkish_ascii)
+            .filter(|b| !b.is_empty());
+        let d_keywords = extract_core_keywords(&deal.title, deal.brand.as_deref());
+
+        let mut query_terms: Vec<String> = Vec::new();
+        if let Some(ref b) = d_brand {
+            query_terms.push(b.clone());
+        }
+        let mut sorted_kw: Vec<&String> = d_keywords.iter().collect();
+        sorted_kw.sort();
+        for kw in sorted_kw.into_iter().take(3) {
+            if !query_terms.iter().any(|t| t == kw) {
+                query_terms.push(kw.clone());
+            }
+        }
+        let fts_query = if query_terms.is_empty() {
+            deal.title.clone()
+        } else {
+            query_terms.join(" ")
+        };
+
+        let candidates = self
+            .repo
+            .search_local_products_fts(&fts_query, &active_profile_id, 20)
+            .await
+            .unwrap_or_default();
+
+        let mut best_match: Option<(bool, f64, f64, String)> = None;
+        for cand in candidates {
+            let p = &cand.product;
+            if deal.unit_type != UnitType::Unknown
+                && p.unit_type != UnitType::Unknown
+                && p.unit_type != deal.unit_type
+            {
+                continue;
+            }
+
+            let qty_diff_ratio = match (deal.net_quantity, p.net_quantity) {
+                (Some(dq), Some(pq)) if dq > 0.0 && pq > 0.0 => {
+                    let ratio = (dq - pq).abs() / dq;
+                    if ratio > 0.10 {
+                        continue;
+                    }
+                    ratio
+                }
+                (None, None) => 0.0,
+                _ => continue,
+            };
+
+            let p_brand = p
+                .brand
+                .as_deref()
+                .map(fold_turkish_ascii)
+                .filter(|b| !b.is_empty());
+
+            let brand_matched = match (&d_brand, &p_brand) {
+                (Some(db), Some(pb)) => {
+                    if db != pb {
+                        continue;
+                    }
+                    true
+                }
+                _ => false,
+            };
+
+            let p_keywords = extract_core_keywords(&p.title, p.brand.as_deref());
+            if d_keywords.is_empty() || p_keywords.is_empty() {
+                continue;
+            }
+            let overlap = d_keywords.intersection(&p_keywords).count();
+            let denom = d_keywords.len().max(p_keywords.len()).max(1) as f64;
+            let coverage = overlap as f64 / denom;
+
+            let high_confidence = if brand_matched {
+                overlap >= 2 || (overlap >= 1 && coverage >= 0.65)
+            } else {
+                overlap >= 2 && coverage >= 0.75
+            };
+            if !high_confidence {
+                continue;
+            }
+
+            let is_real_catalog = !p.product_key.starts_with("aktuel:");
+            let replace = match &best_match {
+                None => true,
+                Some((best_real, best_cov, best_qdiff, _)) => {
+                    (is_real_catalog, coverage, -qty_diff_ratio)
+                        > (*best_real, *best_cov, -*best_qdiff)
+                }
+            };
+            if replace {
+                best_match = Some((
+                    is_real_catalog,
+                    coverage,
+                    qty_diff_ratio,
+                    p.product_key.clone(),
+                ));
+            }
+        }
+
+        if let Some((_, _, _, matched_key)) = best_match {
+            return Ok(matched_key);
+        }
+
+        let slug_ref = fold_turkish_ascii(&deal.external_ref)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join("-");
+        let product_key = format!("aktuel:{}:{}", deal.chain.as_db_str(), slug_ref);
+        let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+
+        let synthetic = Product {
+            product_key: product_key.clone(),
+            barcode: None,
+            title: deal.title,
+            brand: deal.brand,
+            canonical_name: deal.canonical_name,
+            canonical_category: None,
+            unit_type: deal.unit_type,
+            net_quantity: deal.net_quantity,
+            pack_count: deal.pack_count.max(1),
+            image_url: deal.image_url,
+            source_adapter: deal.source_adapter,
+            first_seen_at: now_iso.clone(),
+            updated_at: now_iso,
+        };
+        self.repo.upsert_products(&[synthetic]).await?;
+        Ok(product_key)
     }
 
     pub async fn attach_badges_to_products(
@@ -445,5 +617,128 @@ mod tests {
         );
         assert_eq!(err_state.item_count, 0);
         assert_eq!(err_state.last_error_code.as_deref(), Some("NetTimeout"));
+    }
+
+    #[tokio::test]
+    async fn resolve_or_upsert_links_existing_catalog_product_and_creates_synthetic_when_missing() {
+        use crate::storage::sqlite::SqliteRepository;
+
+        let repo: Arc<dyn StorageRepository> =
+            Arc::new(SqliteRepository::open_in_memory().expect("in-memory db"));
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+
+        // Yerel katalogda mevcut urun: Teksut Tam Yagli Taze Kasar Peyniri 1 Kg
+        repo.upsert_products(&[Product {
+            product_key: "p-teksut-kasar-1kg".to_string(),
+            barcode: None,
+            title: "Teksüt Tam Yağlı Taze Kaşar Peyniri 1 Kg".to_string(),
+            brand: Some("Teksüt".to_string()),
+            canonical_name: fold_turkish_ascii("Teksüt Tam Yağlı Taze Kaşar Peyniri 1 Kg"),
+            canonical_category: Some("Peynir".to_string()),
+            unit_type: UnitType::Gram,
+            net_quantity: Some(1000.0),
+            pack_count: 1,
+            image_url: None,
+            source_adapter: "marketfiyati".to_string(),
+            first_seen_at: now.clone(),
+            updated_at: now.clone(),
+        }])
+        .await
+        .expect("seed catalog");
+
+        let matching_deal = AktuelDeal {
+            id: "bim:2026-12-27:kasar-1".to_string(),
+            chain: MarketChain::Bim,
+            source_adapter: "bim_aktuel".to_string(),
+            external_ref: "kasar-1".to_string(),
+            title: "TEKSÜT TAM YAĞLI TAZE KAŞAR PEYNİRİ 1000 G".to_string(),
+            brand: Some("TEKSÜT".to_string()),
+            canonical_name: fold_turkish_ascii("TEKSÜT TAM YAĞLI TAZE KAŞAR PEYNİRİ 1000 G"),
+            unit_type: UnitType::Gram,
+            net_quantity: Some(1000.0),
+            pack_count: 1,
+            promo_price_try: 499.0,
+            unit_price_try: Some(499.0),
+            unit_price_basis: Some(UnitPriceBasis::Kg),
+            valid_from: today.clone(),
+            valid_until: Some(today.clone()),
+            date_label: "Cuma".to_string(),
+            badge_label: "Cuma BİM 499 ₺".to_string(),
+            image_url: None,
+            fetched_at: now.clone(),
+        };
+
+        let unmatched_deal = AktuelDeal {
+            id: "sok:2026-12-27:867144".to_string(),
+            chain: MarketChain::Sok,
+            source_adapter: "sok_aktuel".to_string(),
+            external_ref: "867144".to_string(),
+            title: "Bahs. Whey Protein Tozu 406 g".to_string(),
+            brand: None,
+            canonical_name: fold_turkish_ascii("Bahs. Whey Protein Tozu 406 g"),
+            unit_type: UnitType::Gram,
+            net_quantity: Some(406.0),
+            pack_count: 1,
+            promo_price_try: 899.0,
+            unit_price_try: Some(2214.29),
+            unit_price_basis: Some(UnitPriceBasis::Kg),
+            valid_from: today.clone(),
+            valid_until: Some(today),
+            date_label: "ŞOK İndirim".to_string(),
+            badge_label: "ŞOK 899 ₺".to_string(),
+            image_url: None,
+            fetched_at: now,
+        };
+
+        repo.upsert_aktuel_deals("bim_aktuel", &[matching_deal])
+            .await
+            .expect("upsert bim");
+        repo.upsert_aktuel_deals("sok_aktuel", &[unmatched_deal])
+            .await
+            .expect("upsert sok");
+
+        let service = AktuelService::new(Arc::clone(&repo), Vec::new());
+
+        // 1. Mevcut katalog urunune baglanmali
+        let linked_key = service
+            .resolve_or_upsert_aktuel_product("bim:2026-12-27:kasar-1")
+            .await
+            .expect("resolve existing");
+        assert_eq!(linked_key, "p-teksut-kasar-1kg");
+
+        // 2. Katalogda olmayan firsat aktuel:SOK:867144 olarak eklenip sepete ve sablona eklenebilmeli
+        let created_key = service
+            .resolve_or_upsert_aktuel_product("sok:2026-12-27:867144")
+            .await
+            .expect("resolve new");
+        assert_eq!(created_key, "aktuel:SOK:867144");
+
+        let basket_item = repo
+            .add_basket_item(&created_key, 2, None)
+            .await
+            .expect("add synthetic to basket");
+        assert_eq!(basket_item.product_key, "aktuel:SOK:867144");
+        assert_eq!(basket_item.quantity, 2);
+
+        let empty_keys: Vec<String> = Vec::new();
+        let tpl = repo
+            .save_basket_as_template("Firsatlar", Some(&empty_keys))
+            .await
+            .expect("create empty template");
+        let updated_tpl = repo
+            .add_template_item(&tpl.id, &created_key, 1, None)
+            .await
+            .expect("add synthetic to template");
+        assert_eq!(updated_tpl.items.len(), 1);
+        assert_eq!(updated_tpl.items[0].product_key, "aktuel:SOK:867144");
+
+        // 3. list_deals zincir filtresiyle calismali
+        let sok_only = service
+            .list_deals(Some(MarketChain::Sok))
+            .await
+            .expect("list sok");
+        assert_eq!(sok_only.deals.len(), 1);
+        assert_eq!(sok_only.deals[0].chain, MarketChain::Sok);
     }
 }

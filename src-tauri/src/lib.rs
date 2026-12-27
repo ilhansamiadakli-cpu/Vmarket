@@ -6,14 +6,17 @@ pub mod storage;
 
 use adapters::bim_aktuel::BimAktuelAdapter;
 use adapters::marketfiyati::MarketFiyatiAdapter;
+use adapters::migros_aktuel::MigrosAktuelAdapter;
+use adapters::sok_aktuel::SokAktuelAdapter;
 use adapters::{AktuelSourceAdapter, MarketSourceAdapter};
 use chrono::{SecondsFormat, Utc};
 use domain::history::analyze_price_history;
 use domain::models::{
-    AktuelRefreshSummary, BackupImportSummary, BackupSettings, BackupSnapshotMeta, BasketItem,
-    BasketItemView, BasketOptimizationResult, BasketTemplateView, InteractionKind, LocationProfile,
-    LocationProfileInput, OptimizerSettings, OptimizerSettingsInput, PriceHistorySummary,
-    SearchResponse, SyncConfigInput, SyncReport, SyncStatus, TopQueryItem, UpdateBasketItemInput,
+    AktuelListResponse, AktuelRefreshSummary, BackupImportSummary, BackupSettings,
+    BackupSnapshotMeta, BasketItem, BasketItemView, BasketOptimizationResult, BasketTemplateView,
+    InteractionKind, LocationProfile, LocationProfileInput, MarketChain, OptimizerSettings,
+    OptimizerSettingsInput, PriceHistorySummary, SearchResponse, SyncConfigInput, SyncReport,
+    SyncStatus, TopQueryItem, UpdateBasketItemInput,
 };
 use domain::normalizer::fold_turkish_ascii;
 use error::{AppError, ErrorCode};
@@ -347,6 +350,47 @@ async fn refresh_aktuel_deals(
 }
 
 #[tauri::command]
+async fn list_aktuel_deals(
+    chain: Option<MarketChain>,
+    state: State<'_, AppState>,
+) -> Result<AktuelListResponse, AppError> {
+    state.aktuel.list_deals(chain).await
+}
+
+#[tauri::command]
+async fn add_aktuel_deal_to_basket(
+    deal_id: String,
+    quantity: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<BasketItem, AppError> {
+    let product_key = state
+        .aktuel
+        .resolve_or_upsert_aktuel_product(&deal_id)
+        .await?;
+    state
+        .basket
+        .add_item(&product_key, quantity.unwrap_or(1), None)
+        .await
+}
+
+#[tauri::command]
+async fn add_aktuel_deal_to_template(
+    template_id: String,
+    deal_id: String,
+    quantity: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<BasketTemplateView, AppError> {
+    let product_key = state
+        .aktuel
+        .resolve_or_upsert_aktuel_product(&deal_id)
+        .await?;
+    state
+        .basket
+        .add_template_item(&template_id, &product_key, quantity.unwrap_or(1), None)
+        .await
+}
+
+#[tauri::command]
 async fn get_sync_status(state: State<'_, AppState>) -> Result<SyncStatus, AppError> {
     state.sync.get_status().await
 }
@@ -443,7 +487,15 @@ pub fn run() {
 
             let bim_aktuel = BimAktuelAdapter::new()
                 .map_err(|err| std::io::Error::other(err.message))?;
-            let aktuel_adapters: Vec<Arc<dyn AktuelSourceAdapter>> = vec![Arc::new(bim_aktuel)];
+            let migros_aktuel = MigrosAktuelAdapter::new()
+                .map_err(|err| std::io::Error::other(err.message))?;
+            let sok_aktuel = SokAktuelAdapter::new()
+                .map_err(|err| std::io::Error::other(err.message))?;
+            let aktuel_adapters: Vec<Arc<dyn AktuelSourceAdapter>> = vec![
+                Arc::new(bim_aktuel),
+                Arc::new(migros_aktuel),
+                Arc::new(sok_aktuel),
+            ];
             let aktuel = Arc::new(AktuelService::new(Arc::clone(&repo), aktuel_adapters));
 
             let marketfiyati = MarketFiyatiAdapter::new()
@@ -499,6 +551,9 @@ pub fn run() {
             optimize_basket,
             refresh_basket_prices,
             refresh_aktuel_deals,
+            list_aktuel_deals,
+            add_aktuel_deal_to_basket,
+            add_aktuel_deal_to_template,
             get_sync_status,
             save_sync_config,
             trigger_sync,

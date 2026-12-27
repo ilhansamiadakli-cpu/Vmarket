@@ -475,6 +475,13 @@ pub struct AktuelRefreshSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct AktuelListResponse {
+    pub deals: Vec<AktuelDeal>,
+    pub sync_states: Vec<AktuelSyncState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct PriceObservation {
     pub product_key: String,
     pub store_id: String,

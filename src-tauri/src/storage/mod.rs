@@ -143,10 +143,15 @@ pub trait StorageRepository: Send + Sync {
         &self,
         as_of_date: &str,
     ) -> Result<Vec<AktuelDeal>, AppError>;
+    async fn get_aktuel_deal_by_id(
+        &self,
+        deal_id: &str,
+    ) -> Result<Option<AktuelDeal>, AppError>;
     async fn get_aktuel_sync_state(
         &self,
         source_adapter: &str,
     ) -> Result<Option<AktuelSyncState>, AppError>;
+    async fn list_aktuel_sync_states(&self) -> Result<Vec<AktuelSyncState>, AppError>;
     async fn put_aktuel_sync_state(&self, state: &AktuelSyncState) -> Result<(), AppError>;
 
     // Cihazlar Arasi Senkronizasyon (Turso HTTP /v2/pipeline)

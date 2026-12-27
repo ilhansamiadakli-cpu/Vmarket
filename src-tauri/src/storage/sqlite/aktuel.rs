@@ -139,6 +139,66 @@ impl SqliteRepository {
     }
 
 
+    pub(super) async fn get_aktuel_deal_by_id_impl(
+        &self,
+        deal_id: &str,
+    ) -> Result<Option<AktuelDeal>, AppError> {
+        let deal_id = deal_id.trim().to_string();
+        self.run_blocking(move |conn| {
+            let row = conn
+                .query_row(
+                    "SELECT id, chain, source_adapter, external_ref, title, brand, canonical_name,
+                            unit_type, net_quantity, pack_count, promo_price_try, unit_price_try,
+                            unit_price_basis, valid_from, valid_until, date_label, badge_label,
+                            image_url, fetched_at
+                     FROM aktuel_deals
+                     WHERE id = ?1",
+                    params![deal_id],
+                    |row| {
+                        let chain_raw: String = row.get(1)?;
+                        let unit_raw: String = row.get(7)?;
+                        let pack_raw: i64 = row.get(9)?;
+                        let basis_raw: Option<String> = row.get(12)?;
+                        Ok((
+                            chain_raw,
+                            AktuelDeal {
+                                id: row.get(0)?,
+                                chain: MarketChain::Bim,
+                                source_adapter: row.get(2)?,
+                                external_ref: row.get(3)?,
+                                title: row.get(4)?,
+                                brand: row.get(5)?,
+                                canonical_name: row.get(6)?,
+                                unit_type: UnitType::from_db_str(&unit_raw),
+                                net_quantity: row.get(8)?,
+                                pack_count: pack_raw.max(1) as u32,
+                                promo_price_try: row.get(10)?,
+                                unit_price_try: row.get(11)?,
+                                unit_price_basis: basis_raw
+                                    .as_deref()
+                                    .and_then(UnitPriceBasis::from_db_str),
+                                valid_from: row.get(13)?,
+                                valid_until: row.get(14)?,
+                                date_label: row.get(15)?,
+                                badge_label: row.get(16)?,
+                                image_url: row.get(17)?,
+                                fetched_at: row.get(18)?,
+                            },
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(map_db_err)?;
+
+            Ok(row.and_then(|(chain_raw, mut deal)| {
+                let chain = MarketChain::from_db_str(&chain_raw)?;
+                deal.chain = chain;
+                Some(deal)
+            }))
+        })
+        .await
+    }
+
     pub(super) async fn get_aktuel_sync_state_impl(
         &self,
         source_adapter: &str,
@@ -162,6 +222,35 @@ impl SqliteRepository {
             )
             .optional()
             .map_err(map_db_err)
+        })
+        .await
+    }
+
+    pub(super) async fn list_aktuel_sync_states_impl(&self) -> Result<Vec<AktuelSyncState>, AppError> {
+        self.run_blocking(|conn| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT source_adapter, last_fetched_at, expires_at, item_count, last_error_code
+                     FROM aktuel_sync_state
+                     ORDER BY source_adapter ASC",
+                )
+                .map_err(map_db_err)?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok(AktuelSyncState {
+                        source_adapter: row.get(0)?,
+                        last_fetched_at: row.get(1)?,
+                        expires_at: row.get(2)?,
+                        item_count: row.get::<_, i64>(3)?.max(0) as usize,
+                        last_error_code: row.get(4)?,
+                    })
+                })
+                .map_err(map_db_err)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(map_db_err)?);
+            }
+            Ok(out)
         })
         .await
     }

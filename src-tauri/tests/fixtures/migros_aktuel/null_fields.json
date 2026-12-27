@@ -1,0 +1,48 @@
+{
+  "successful": true,
+  "violations": [],
+  "data": {
+    "searchInfo": {
+      "hitCount": 3,
+      "pageCount": 1,
+      "storeProductInfos": [
+        {
+          "id": 990011,
+          "sku": null,
+          "name": "Pınar Süt 1 L",
+          "brand": null,
+          "status": "IN_SALE",
+          "regularPrice": 9950,
+          "shownPrice": 8950,
+          "images": [],
+          "badges": [],
+          "crmDiscountTags": [],
+          "groupBadgeMap": {
+            "MARKETING": [
+              {
+                "name": "Migroskop",
+                "validityPeriod": "Geçerlilik Süresi: 25 Aralık 2026 - 7 Ocak 2027"
+              }
+            ]
+          }
+        },
+        {
+          "id": 990012,
+          "sku": "00990012",
+          "name": "Fiyati Eksik Urun 500 g",
+          "status": "IN_SALE",
+          "regularPrice": 5000,
+          "shownPrice": null
+        },
+        {
+          "id": 990013,
+          "sku": "00990013",
+          "name": "Satista Olmayan Urun 1 kg",
+          "status": "OUT_OF_STOCK",
+          "regularPrice": 12000,
+          "shownPrice": 9000
+        }
+      ]
+    }
+  }
+}

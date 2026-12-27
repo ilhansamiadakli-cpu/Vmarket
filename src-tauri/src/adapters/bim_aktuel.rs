@@ -1,5 +1,6 @@
 use crate::adapters::{
-    AktuelBatch, AktuelSourceAdapter, ADAPTER_CONNECT_TIMEOUT_SECS, ADAPTER_REQUEST_TIMEOUT_SECS,
+    format_tr_badge_price, parse_tr_price_parts, tr_month_number, tr_month_short, AktuelBatch,
+    AktuelSourceAdapter, ADAPTER_CONNECT_TIMEOUT_SECS, ADAPTER_REQUEST_TIMEOUT_SECS,
 };
 use crate::domain::models::{AktuelDeal, MarketChain};
 use crate::domain::normalizer::{compute_unit_price, fold_turkish_ascii, parse_quantity};
@@ -225,41 +226,6 @@ fn range_cross_month_re() -> Option<&'static Regex> {
     .as_ref()
 }
 
-fn tr_month_number(raw: &str) -> Option<u32> {
-    match fold_turkish_ascii(raw).as_str() {
-        "ocak" | "oca" => Some(1),
-        "subat" | "sub" => Some(2),
-        "mart" | "mar" => Some(3),
-        "nisan" | "nis" => Some(4),
-        "mayis" | "may" => Some(5),
-        "haziran" | "haz" => Some(6),
-        "temmuz" | "tem" => Some(7),
-        "agustos" | "agu" => Some(8),
-        "eylul" | "eyl" => Some(9),
-        "ekim" | "eki" => Some(10),
-        "kasim" | "kas" => Some(11),
-        "aralik" | "ara" => Some(12),
-        _ => None,
-    }
-}
-
-fn tr_month_short(month: u32) -> &'static str {
-    match month {
-        1 => "Oca",
-        2 => "Şub",
-        3 => "Mar",
-        4 => "Nis",
-        5 => "May",
-        6 => "Haz",
-        7 => "Tem",
-        8 => "Ağu",
-        9 => "Eyl",
-        10 => "Eki",
-        11 => "Kas",
-        _ => "Ara",
-    }
-}
-
 /// Referans gune gore yil devrini (Aralik -> Ocak) dogru cozer.
 fn resolve_year_for_month(month: u32, today: NaiveDate) -> i32 {
     let cur_month = today.month();
@@ -374,12 +340,7 @@ pub fn parse_bim_date_tabs(html: &str, today: NaiveDate) -> Vec<BimDateTab> {
 }
 
 fn format_badge_price(price: f64) -> String {
-    let rounded = (price * 100.0).round() / 100.0;
-    if (rounded.fract()).abs() < 0.005 {
-        format!("{:.0}", rounded)
-    } else {
-        format!("{rounded:.2}").replace('.', ",")
-    }
+    format_tr_badge_price(price)
 }
 
 fn clean_text(el: &ElementRef<'_>, sel: Option<&Selector>) -> Option<String> {
@@ -398,81 +359,8 @@ fn clean_text(el: &ElementRef<'_>, sel: Option<&Selector>) -> Option<String> {
     }
 }
 
-fn strip_currency_markers(raw: &str) -> String {
-    raw.replace('₺', "")
-        .replace("TL", "")
-        .replace("tl", "")
-        .replace("Tl", "")
-        .replace("tL", "")
-}
-
 pub(crate) fn parse_bim_price_parts(int_raw: &str, frac_raw: &str) -> Option<f64> {
-    let int_clean = strip_currency_markers(int_raw);
-    let int_trimmed = int_clean.trim();
-    if int_trimmed.is_empty() {
-        return None;
-    }
-
-    let frac_clean = strip_currency_markers(frac_raw);
-    let fallback_frac: String = frac_clean
-        .chars()
-        .filter(|c| c.is_ascii_digit())
-        .take(2)
-        .collect();
-
-    let (int_digits, frac_digits) = if let Some((left, right)) = int_trimmed.rsplit_once(',') {
-        let left_digits: String = left.chars().filter(|c| c.is_ascii_digit()).collect();
-        let inline_frac: String = right
-            .chars()
-            .filter(|c| c.is_ascii_digit())
-            .take(2)
-            .collect();
-        let chosen_frac = if inline_frac.is_empty() {
-            fallback_frac
-        } else {
-            inline_frac
-        };
-        (left_digits, chosen_frac)
-    } else if let Some((left, right)) = int_trimmed.rsplit_once('.') {
-        let right_trimmed = right.trim();
-        let is_decimal_dot = fallback_frac.is_empty()
-            && !right_trimmed.is_empty()
-            && right_trimmed.len() <= 2
-            && right_trimmed.chars().all(|c| c.is_ascii_digit());
-        if is_decimal_dot {
-            let left_digits: String = left.chars().filter(|c| c.is_ascii_digit()).collect();
-            (left_digits, right_trimmed.to_string())
-        } else {
-            let whole_digits: String = int_trimmed
-                .chars()
-                .filter(|c| c.is_ascii_digit())
-                .collect();
-            (whole_digits, fallback_frac)
-        }
-    } else {
-        let whole_digits: String = int_trimmed
-            .chars()
-            .filter(|c| c.is_ascii_digit())
-            .collect();
-        (whole_digits, fallback_frac)
-    };
-
-    if int_digits.is_empty() {
-        return None;
-    }
-
-    let composed = if frac_digits.is_empty() {
-        int_digits
-    } else {
-        format!("{int_digits}.{frac_digits:0<2}")
-    };
-
-    let price = composed.parse::<f64>().ok()?;
-    if price.is_finite() && price > 0.0 {
-        Some((price * 100.0).round() / 100.0)
-    } else {
-        None
-    }
+    parse_tr_price_parts(int_raw, frac_raw)
 }
 
 fn parse_bim_price(card: &ElementRef<'_>) -> Option<f64> {

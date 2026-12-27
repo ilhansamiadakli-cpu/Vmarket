@@ -580,11 +580,22 @@ impl StorageRepository for SqliteRepository {
         self.list_active_aktuel_deals_impl(as_of_date).await
     }
 
+    async fn get_aktuel_deal_by_id(
+        &self,
+        deal_id: &str,
+    ) -> Result<Option<AktuelDeal>, AppError> {
+        self.get_aktuel_deal_by_id_impl(deal_id).await
+    }
+
     async fn get_aktuel_sync_state(
         &self,
         source_adapter: &str,
     ) -> Result<Option<AktuelSyncState>, AppError> {
         self.get_aktuel_sync_state_impl(source_adapter).await
+    }
+
+    async fn list_aktuel_sync_states(&self) -> Result<Vec<AktuelSyncState>, AppError> {
+        self.list_aktuel_sync_states_impl().await
     }
 
     async fn put_aktuel_sync_state(&self, state: &AktuelSyncState) -> Result<(), AppError> {

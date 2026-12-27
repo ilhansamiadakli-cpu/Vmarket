@@ -1,0 +1,1050 @@
+{
+  "successful": true,
+  "violations": [],
+  "data": {
+    "metaInfo": {
+      "title": "Tüm İndirimli Ürünler",
+      "breadcrumbs": [
+        {
+          "label": "Kampanyalar",
+          "url": "kampanyalar"
+        },
+        {
+          "label": "Tüm İndirimli Ürünler"
+        }
+      ],
+      "seoTitle": "Tüm İndirimli Ürünler - Migros",
+      "seoDescription": "Tüm indirimlerin toplandığı sayfa! Çoklu indirimler, Money indirimleri ve mor etiketlilerin olduğu sayfa...."
+    },
+    "searchInfo": {
+      "hitCount": 6564,
+      "pageCount": 219,
+      "storeProductInfos": [
+        {
+          "id": 20000004110062,
+          "storeId": 20000000000607,
+          "sku": "04110062",
+          "name": "Komili Ayçiçek Yağı 5 L",
+          "brand": {
+            "name": "Komili",
+            "id": 467,
+            "prettyName": "komili-b-1d3"
+          },
+          "category": {
+            "name": "Ayçiçek Yağı",
+            "id": 20000000001069,
+            "prettyName": "aycicek-yagi-c-42d"
+          },
+          "categoryAscendants": [
+            {
+              "name": "Sıvı Yağ",
+              "id": 20000000000118,
+              "prettyName": "sivi-yag-c-76"
+            },
+            {
+              "name": "Temel Gıda",
+              "id": 20000000000005,
+              "prettyName": "temel-gida-c-5"
+            }
+          ],
+          "crmDiscountTags": [
+            {
+              "type": "CRM_DISCOUNT",
+              "tag": "2'li alımda 425 TL"
+            }
+          ],
+          "option": false,
+          "images": [
+            {
+              "urls": {
+                "PRODUCT_LIST": "https://images.migrosone.com/sanalmarket/product/04110062/4110062_1-5f2b02-105x105.jpg",
+                "PRODUCT_DETAIL": "https://images.migrosone.com/sanalmarket/product/04110062/4110062_1-5f2b02.jpg",
+                "PRODUCT_HD": "https://images.migrosone.com/sanalmarket/product/04110062/4110062_1-5f2b02-1650x1650.jpg",
+                "CART": "https://images.migrosone.com/sanalmarket/product/04110062/4110062_1-5f2b02-46x46.jpg"
+              },
+              "productId": 20000004110062
+            }
+          ],
+          "prettyName": "komili-aycicek-yagi-5-l-p-3eb6ee",
+          "status": "IN_SALE",
+          "unit": "PIECE",
+          "initialIncrementAmount": 1,
+          "incrementAmount": 1,
+          "maxAmount": 4,
+          "unitAmount": 1,
+          "regularPrice": 49995,
+          "shownPrice": 49995,
+          "unitPrice": "(99,99 TL/Litre)",
+          "discountRate": 0,
+          "badges": [
+            {
+              "name": "GREAT_PRICE",
+              "value": "İyi Fiyat",
+              "colorCodes": []
+            },
+            {
+              "name": "MIGROSKOP",
+              "value": "MİGROSKOP",
+              "colorCodes": [
+                "#FFF8E5",
+                "#4B4C4E"
+              ]
+            }
+          ],
+          "groupBadgeMap": {
+            "MARKETING": [
+              {
+                "badgeId": 20000000000001,
+                "name": "Migroskop",
+                "description": "",
+                "iconUrls": [
+                  {
+                    "badgeId": 20000000000001,
+                    "urls": {
+                      "LARGE": "https://images.migrosone.com/sanalmarket/product-badge/20000000000001/rozetler_120x120-60-06aa26.png"
+                    }
+                  }
+                ],
+                "priority": 3,
+                "group": "MARKETING"
+              }
+            ],
+            "ALL": [
+              {
+                "badgeId": 20000000000001,
+                "name": "Migroskop",
+                "description": "",
+                "iconUrls": [
+                  {
+                    "badgeId": 20000000000001,
+                    "urls": {
+                      "LARGE": "https://images.migrosone.com/sanalmarket/product-badge/20000000000001/rozetler_120x120-60-06aa26.png"
+                    }
+                  }
+                ],
+                "priority": 3,
+                "group": "MARKETING"
+              }
+            ]
+          },
+          "referrerEventId": "1798397730648900997",
+          "sponsored": false,
+          "productNoteAppendable": false,
+          "buyNowApplicable": false,
+          "socialProofInfo": {
+            "socialProofPriority": 1,
+            "categoryId": 20000000001069,
+            "categoryName": "Ayçiçek Yağı",
+            "description": "Ayçiçek Yağı kategorisinin en çok satan 1. ürünüdür"
+          },
+          "analytics": {
+            "seller_type": "INTERNAL",
+            "store_id": 20000000000607,
+            "seller_id": 20,
+            "seller_name": "Migros Sanal Market",
+            "category_name": "Ayçiçek Yağı",
+            "category_ascendant_names": [
+              "Sıvı Yağ",
+              "Temel Gıda"
+            ]
+          },
+          "productInstallmentInfo": {
+            "installmentApplicable": false,
+            "maxInstallmentCount": 1,
+            "installmentDescription": "<p><strong>Ödeme ve Taksit Seçenekleri Hakkında</strong><br>Sepetinizde taksit seçeneği birbirinden farklı ürünlerin yer alması halinde, uygulanabilecek taksit sayısı, taksit seçeneği en düşük olan ürün baz alınarak belirlenir.<br>Taksit ve vade farkı uygulamalarında tek taraflı değişiklik yapılması hakkı saklıdır.</p>"
+          }
+        },
+        {
+          "id": 20000010100025,
+          "storeId": 20000000000607,
+          "sku": "10100025",
+          "name": "Altınkılıç Tam Yağlı Taze Kaşar 600 G",
+          "brand": {
+            "name": "Altınkılıç",
+            "id": 172,
+            "prettyName": "altinkilic-b-ac"
+          },
+          "category": {
+            "name": "Taze Kaşar",
+            "id": 20000000010043,
+            "prettyName": "taze-kasar-c-273b"
+          },
+          "categoryAscendants": [
+            {
+              "name": "Kaşar Peyniri",
+              "id": 20000000001037,
+              "prettyName": "kasar-peyniri-c-40d"
+            },
+            {
+              "name": "Peynir",
+              "id": 20000000000109,
+              "prettyName": "peynir-c-6d"
+            },
+            {
+              "name": "Süt, Kahvaltılık",
+              "id": 20000000000004,
+              "prettyName": "sut-kahvaltilik-c-4"
+            }
+          ],
+          "crmDiscountTags": [
+            {
+              "type": "CRM_DISCOUNT",
+              "tag": "50 TL SEPETTE 315 TL"
+            }
+          ],
+          "option": false,
+          "images": [
+            {
+              "urls": {
+                "PRODUCT_LIST": "https://images.migrosone.com/sanalmarket/product/10100025/10100025_1-398768-105x105.jpg",
+                "PRODUCT_DETAIL": "https://images.migrosone.com/sanalmarket/product/10100025/10100025_1-398768.jpg",
+                "PRODUCT_HD": "https://images.migrosone.com/sanalmarket/product/10100025/10100025_1-398768-1650x1650.jpg",
+                "CART": "https://images.migrosone.com/sanalmarket/product/10100025/10100025_1-398768-46x46.jpg"
+              },
+              "productId": 20000010100025
+            },
+            {
+              "urls": {
+                "PRODUCT_LIST": "https://images.migrosone.com/sanalmarket/product/10100025/10100025_2-42dff8-105x105.jpg",
+                "PRODUCT_DETAIL": "https://images.migrosone.com/sanalmarket/product/10100025/10100025_2-42dff8.jpg",
+                "PRODUCT_HD": "https://images.migrosone.com/sanalmarket/product/10100025/10100025_2-42dff8-1650x1650.jpg",
+                "CART": "https://images.migrosone.com/sanalmarket/product/10100025/10100025_2-42dff8-46x46.jpg"
+              },
+              "productId": 20000010100025
+            }
+          ],
+          "prettyName": "altinkilic-tam-yagli-taze-kasar-600-g-p-9a1d39",
+          "status": "IN_SALE",
+          "unit": "PIECE",
+          "initialIncrementAmount": 1,
+          "incrementAmount": 1,
+          "maxAmount": 8,
+          "unitAmount": 1,
+          "regularPrice": 52500,
+          "shownPrice": 52500,
+          "unitPrice": "(875,00 TL/Kg)",
+          "discountRate": 0,
+          "badges": [],
+          "groupBadgeMap": {
+            "MARKETING": [
+              {
+                "badgeId": 20000000000040,
+                "name": "Seç Al",
+                "description": "50 TL ve üzeri alışverişlerde farklı ürünlerde farklı indirim oranları uygulanacaktır. Kampanyadan faydalanabilmek için kampanyalı ürünler haricinde 50 TL'lik sepet oluşturman gerekmektedir. Her 50 TL'lik alışverişte seç al kampanyası geçerli olacaktır. İndirim sepette düşecektir. Kampanyalı ürünler mağaza stoklarıyla sınırlıdır. Ürünler dönemsel olarak değişmektedir. Ürün stoklarının anlık değişkenlik göstermesi nedeniyle siparişinizde tedarik edilemeyen ürünler bulunabilir. Bu durumunda, kampanya koşullarını sağladığınız ölçüde indirimden faydalanabilirsiniz. Satın almış olduğunuz ürün/ürünlerde iade talebinde bulunduğunuzda; sipariş içerisinde yararlanmış olduğunuz kampanya koşullarına uygun olarak indirim tutarı, iadesi talep edilen ürünlere bedeli oranında yansıtılacak olup iade ettiğiniz üründen söz konusu indirim tutarı düşülerek ücret iadesi gerçekleştirilecektir.",
+                "iconUrls": [
+                  {
+                    "badgeId": 20000000000040,
+                    "urls": {
+                      "LARGE": "https://images.migrosone.com/sanalmarket/product-badge/20000000000040/rozetler_120x120-62-99c145.png"
+                    }
+                  }
+                ],
+                "priority": 2,
+                "group": "MARKETING",
+                "validityPeriod": "Geçerlilik Süresi: 25 Aralık 2026 - 06 Ocak 2027"
+              }
+            ],
+            "ALL": [
+              {
+                "badgeId": 20000000000040,
+                "name": "Seç Al",
+                "description": "50 TL ve üzeri alışverişlerde farklı ürünlerde farklı indirim oranları uygulanacaktır. Kampanyadan faydalanabilmek için kampanyalı ürünler haricinde 50 TL'lik sepet oluşturman gerekmektedir. Her 50 TL'lik alışverişte seç al kampanyası geçerli olacaktır. İndirim sepette düşecektir. Kampanyalı ürünler mağaza stoklarıyla sınırlıdır. Ürünler dönemsel olarak değişmektedir. Ürün stoklarının anlık değişkenlik göstermesi nedeniyle siparişinizde tedarik edilemeyen ürünler bulunabilir. Bu durumunda, kampanya koşullarını sağladığınız ölçüde indirimden faydalanabilirsiniz. Satın almış olduğunuz ürün/ürünlerde iade talebinde bulunduğunuzda; sipariş içerisinde yararlanmış olduğunuz kampanya koşullarına uygun olarak indirim tutarı, iadesi talep edilen ürünlere bedeli oranında yansıtılacak olup iade ettiğiniz üründen söz konusu indirim tutarı düşülerek ücret iadesi gerçekleştirilecektir.",
+                "iconUrls": [
+                  {
+                    "badgeId": 20000000000040,
+                    "urls": {
+                      "LARGE": "https://images.migrosone.com/sanalmarket/product-badge/20000000000040/rozetler_120x120-62-99c145.png"
+                    }
+                  }
+                ],
+                "priority": 2,
+                "group": "MARKETING",
+                "validityPeriod": "Geçerlilik Süresi: 25 Aralık 2026 - 06 Ocak 2027"
+              }
+            ]
+          },
+          "referrerEventId": "1798397730648900997",
+          "sponsored": false,
+          "productNoteAppendable": false,
+          "buyNowApplicable": false,
+          "socialProofInfo": {
+            "socialProofPriority": 1,
+            "categoryId": 20000000010043,
+            "categoryName": "Taze Kaşar",
+            "description": "Taze Kaşar kategorisinin en çok satan 1. ürünüdür"
+          },
+          "analytics": {
+            "seller_type": "INTERNAL",
+            "store_id": 20000000000607,
+            "seller_id": 20,
+            "seller_name": "Migros Sanal Market",
+            "category_name": "Taze Kaşar",
+            "category_ascendant_names": [
+              "Kaşar Peyniri",
+              "Peynir",
+              "Süt, Kahvaltılık"
+            ]
+          },
+          "productInstallmentInfo": {
+            "installmentApplicable": false,
+            "maxInstallmentCount": 1,
+            "installmentDescription": "<p><strong>Ödeme ve Taksit Seçenekleri Hakkında</strong><br>Sepetinizde taksit seçeneği birbirinden farklı ürünlerin yer alması halinde, uygulanabilecek taksit sayısı, taksit seçeneği en düşük olan ürün baz alınarak belirlenir.<br>Taksit ve vade farkı uygulamalarında tek taraflı değişiklik yapılması hakkı saklıdır.</p>"
+          }
+        },
+        {
+          "id": 20000031020492,
+          "storeId": 20000000000607,
+          "sku": "31020492",
+          "name": "Solo Ultra Organik Bambu Özlü Havlu 12'li",
+          "brand": {
+            "name": "Solo",
+            "id": 899,
+            "prettyName": "solo-b-383"
+          },
+          "category": {
+            "name": "Rulo Havlu Peçete",
+            "id": 20000000074238,
+            "prettyName": "rulo-havlu-pecete-c-121fe"
+          },
+          "categoryAscendants": [
+            {
+              "name": "Kağıt Havlu",
+              "id": 20000000001181,
+              "prettyName": "kagit-havlu-c-49d"
+            },
+            {
+              "name": "Kağıt, Islak Mendil",
+              "id": 20000000000141,
+              "prettyName": "kagit-islak-mendil-c-8d"
+            }
+          ],
+          "crmDiscountTags": [],
+          "option": false,
+          "images": [
+            {
+              "urls": {
+                "PRODUCT_LIST": "https://images.migrosone.com/sanalmarket/product/31020492/31020492_1-76125f-105x105.jpg",
+                "PRODUCT_DETAIL": "https://images.migrosone.com/sanalmarket/product/31020492/31020492_1-76125f.jpg",
+                "PRODUCT_HD": "https://images.migrosone.com/sanalmarket/product/31020492/31020492_1-76125f-1650x1650.jpg",
+                "CART": "https://images.migrosone.com/sanalmarket/product/31020492/31020492_1-76125f-46x46.jpg"
+              },
+              "productId": 20000031020492
+            }
+          ],
+          "prettyName": "solo-ultra-organik-bambu-ozlu-havlu-12li-p-1d955cc",
+          "status": "IN_SALE",
+          "unit": "PIECE",
+          "initialIncrementAmount": 1,
+          "incrementAmount": 1,
+          "maxAmount": 6,
+          "unitAmount": 1,
+          "regularPrice": 29995,
+          "shownPrice": 15995,
+          "unitPrice": "(13,32 TL/Adet)",
+          "discountRate": 47,
+          "badges": [
+            {
+              "name": "PRICE_PROMOTED",
+              "value": "299,95 TL",
+              "colorCodes": [
+                "#808284",
+                "#ffe200"
+              ]
+            },
+            {
+              "name": "MIGROSKOP",
+              "value": "MİGROSKOP",
+              "colorCodes": [
+                "#FFF8E5",
+                "#4B4C4E"
+              ]
+            }
+          ],
+          "loyaltyPromotionId": 594218,
+          "groupBadgeMap": {
+            "MARKETING": [
+              {
+                "badgeId": 20000000000001,
+                "name": "Migroskop",
+                "description": "",
+                "iconUrls": [
+                  {
+                    "badgeId": 20000000000001,
+                    "urls": {
+                      "LARGE": "https://images.migrosone.com/sanalmarket/product-badge/20000000000001/rozetler_120x120-60-06aa26.png"
+                    }
+                  }
+                ],
+                "priority": 3,
+                "group": "MARKETING"
+              }
+            ],
+            "ALL": [
+              {
+                "badgeId": 20000000000001,
+                "name": "Migroskop",
+                "description": "",
+                "iconUrls": [
+                  {
+                    "badgeId": 20000000000001,
+                    "urls": {
+                      "LARGE": "https://images.migrosone.com/sanalmarket/product-badge/20000000000001/rozetler_120x120-60-06aa26.png"
+                    }
+                  }
+                ],
+                "priority": 3,
+                "group": "MARKETING"
+              }
+            ]
+          },
+          "referrerEventId": "1798397730648900997",
+          "sponsored": false,
+          "productNoteAppendable": false,
+          "buyNowApplicable": false,
+          "socialProofInfo": {
+            "socialProofPriority": 1,
+            "categoryId": 20000000074238,
+            "categoryName": "Rulo Havlu Peçete",
+            "description": "Rulo Havlu Peçete kategorisinin en çok satan 1. ürünüdür"
+          },
+          "analytics": {
+            "seller_type": "INTERNAL",
+            "store_id": 20000000000607,
+            "seller_id": 20,
+            "seller_name": "Migros Sanal Market",
+            "category_name": "Rulo Havlu Peçete",
+            "category_ascendant_names": [
+              "Kağıt Havlu",
+              "Kağıt, Islak Mendil"
+            ]
+          },
+          "productInstallmentInfo": {
+            "installmentApplicable": false,
+            "maxInstallmentCount": 1,
+            "installmentDescription": "<p><strong>Ödeme ve Taksit Seçenekleri Hakkında</strong><br>Sepetinizde taksit seçeneği birbirinden farklı ürünlerin yer alması halinde, uygulanabilecek taksit sayısı, taksit seçeneği en düşük olan ürün baz alınarak belirlenir.<br>Taksit ve vade farkı uygulamalarında tek taraflı değişiklik yapılması hakkı saklıdır.</p>"
+          }
+        },
+        {
+          "id": 20000007155709,
+          "storeId": 20000000000607,
+          "sku": "07155709",
+          "name": "Nutella Kakaolu Fındık Kreması 750 G",
+          "brand": {
+            "name": "Nutella",
+            "id": 586,
+            "prettyName": "nutella-b-24a"
+          },
+          "category": {
+            "name": "Kakao, Fındık Kremaları",
+            "id": 20000000010105,
+            "prettyName": "kakao-findik-kremalari-c-2779"
+          },
+          "categoryAscendants": [
+            {
+              "name": "Krem Çikolata, Ezmeler",
+              "id": 20000000001059,
+              "prettyName": "krem-cikolata-ezmeler-c-423"
+            },
+            {
+              "name": "Kahvaltılıklar",
+              "id": 20000000000115,
+              "prettyName": "kahvaltiliklar-c-73"
+            },
+            {
+              "name": "Süt, Kahvaltılık",
+              "id": 20000000000004,
+              "prettyName": "sut-kahvaltilik-c-4"
+            }
+          ],
+          "crmDiscountTags": [
+            {
+              "type": "CRM_DISCOUNT",
+              "tag": "Sepette 249,90 TL"
+            }
+          ],
+          "option": false,
+          "images": [
+            {
+              "urls": {
+                "PRODUCT_LIST": "https://images.migrosone.com/sanalmarket/product/07155709/7155709_1-9e5199-105x105.jpg",
+                "PRODUCT_DETAIL": "https://images.migrosone.com/sanalmarket/product/07155709/7155709_1-9e5199.jpg",
+                "PRODUCT_HD": "https://images.migrosone.com/sanalmarket/product/07155709/7155709_1-9e5199-1650x1650.jpg",
+                "CART": "https://images.migrosone.com/sanalmarket/product/07155709/7155709_1-9e5199-46x46.jpg"
+              },
+              "productId": 20000007155709
+            },
+            {
+              "urls": {
+                "PRODUCT_LIST": "https://images.migrosone.com/sanalmarket/product/07155709/7155709_2-9cf379-105x105.jpg",
+                "PRODUCT_DETAIL": "https://images.migrosone.com/sanalmarket/product/07155709/7155709_2-9cf379.jpg",
+                "PRODUCT_HD": "https://images.migrosone.com/sanalmarket/product/07155709/7155709_2-9cf379-1650x1650.jpg",
+                "CART": "https://images.migrosone.com/sanalmarket/product/07155709/7155709_2-9cf379-46x46.jpg"
+              },
+              "productId": 20000007155709
+            }
+          ],
+          "prettyName": "nutella-kakaolu-findik-kremasi-750-g-p-6d2ffd",
+          "status": "IN_SALE",
+          "unit": "PIECE",
+          "initialIncrementAmount": 1,
+          "incrementAmount": 1,
+          "maxAmount": 1,
+          "unitAmount": 1,
+          "regularPrice": 31495,
+          "shownPrice": 31495,
+          "unitPrice": "(419,93 TL/Kg)",
+          "discountRate": 0,
+          "badges": [],
+          "groupBadgeMap": {},
+          "referrerEventId": "1798397730648900997",
+          "sponsored": false,
+          "productNoteAppendable": false,
+          "buyNowApplicable": false,
+          "socialProofInfo": {
+            "socialProofPriority": 1,
+            "categoryId": 20000000010105,
+            "categoryName": "Kakao, Fındık Kremaları",
+            "description": "Kakao, Fındık Kremaları kategorisinin en çok satan 1. ürünüdür"
+          },
+          "analytics": {
+            "seller_type": "INTERNAL",
+            "store_id": 20000000000607,
+            "seller_id": 20,
+            "seller_name": "Migros Sanal Market",
+            "category_name": "Kakao, Fındık Kremaları",
+            "category_ascendant_names": [
+              "Krem Çikolata, Ezmeler",
+              "Kahvaltılıklar",
+              "Süt, Kahvaltılık"
+            ]
+          },
+          "productInstallmentInfo": {
+            "installmentApplicable": false,
+            "maxInstallmentCount": 1,
+            "installmentDescription": "<p><strong>Ödeme ve Taksit Seçenekleri Hakkında</strong><br>Sepetinizde taksit seçeneği birbirinden farklı ürünlerin yer alması halinde, uygulanabilecek taksit sayısı, taksit seçeneği en düşük olan ürün baz alınarak belirlenir.<br>Taksit ve vade farkı uygulamalarında tek taraflı değişiklik yapılması hakkı saklıdır.</p>"
+          }
+        },
+        {
+          "id": 20000011550470,
+          "storeId": 20000000000607,
+          "sku": "11550470",
+          "name": "Sütaş Pratik Şişe Ayran 1 L",
+          "brand": {
+            "name": "Sütaş",
+            "id": 730,
+            "prettyName": "sutas-b-2da"
+          },
+          "category": {
+            "name": "Ayran",
+            "id": 20000000001146,
+            "prettyName": "ayran-c-47a"
+          },
+          "categoryAscendants": [
+            {
+              "name": "Gazsız İçecek",
+              "id": 20000000000129,
+              "prettyName": "gazsiz-icecek-c-81"
+            },
+            {
+              "name": "İçecek",
+              "id": 20000000000006,
+              "prettyName": "icecek-c-6"
+            }
+          ],
+          "crmDiscountTags": [],
+          "option": false,
+          "images": [
+            {
+              "urls": {
+                "PRODUCT_LIST": "https://images.migrosone.com/sanalmarket/product/11550470/sutas-pratik-sise-ayran-1-l-6ffab1-105x105.jpg",
+                "PRODUCT_DETAIL": "https://images.migrosone.com/sanalmarket/product/11550470/sutas-pratik-sise-ayran-1-l-6ffab1.jpg",
+                "PRODUCT_HD": "https://images.migrosone.com/sanalmarket/product/11550470/sutas-pratik-sise-ayran-1-l-6ffab1-1650x1650.jpg",
+                "CART": "https://images.migrosone.com/sanalmarket/product/11550470/sutas-pratik-sise-ayran-1-l-6ffab1-46x46.jpg"
+              },
+              "productId": 20000011550470
+            }
+          ],
+          "prettyName": "sutas-pratik-sise-ayran-1-l-p-b03f06",
+          "status": "IN_SALE",
+          "unit": "PIECE",
+          "initialIncrementAmount": 1,
+          "incrementAmount": 1,
+          "maxAmount": 12,
+          "unitAmount": 1,
+          "regularPrice": 6250,
+          "shownPrice": 5495,
+          "discountRate": 12,
+          "badges": [
+            {
+              "name": "PRICE_PROMOTED",
+              "value": "62,50 TL",
+              "colorCodes": [
+                "#808284",
+                "#ffe200"
+              ]
+            },
+            {
+              "name": "MIGROSKOP",
+              "value": "MİGROSKOP",
+              "colorCodes": [
+                "#FFF8E5",
+                "#4B4C4E"
+              ]
+            }
+          ],
+          "loyaltyPromotionId": 594218,
+          "groupBadgeMap": {
+            "MARKETING": [
+              {
+                "badgeId": 20000000000001,
+                "name": "Migroskop",
+                "description": "",
+                "iconUrls": [
+                  {
+                    "badgeId": 20000000000001,
+                    "urls": {
+                      "LARGE": "https://images.migrosone.com/sanalmarket/product-badge/20000000000001/rozetler_120x120-60-06aa26.png"
+                    }
+                  }
+                ],
+                "priority": 3,
+                "group": "MARKETING"
+              }
+            ],
+            "ALL": [
+              {
+                "badgeId": 20000000000001,
+                "name": "Migroskop",
+                "description": "",
+                "iconUrls": [
+                  {
+                    "badgeId": 20000000000001,
+                    "urls": {
+                      "LARGE": "https://images.migrosone.com/sanalmarket/product-badge/20000000000001/rozetler_120x120-60-06aa26.png"
+                    }
+                  }
+                ],
+                "priority": 3,
+                "group": "MARKETING"
+              }
+            ]
+          },
+          "referrerEventId": "1798397730648900997",
+          "sponsored": false,
+          "productNoteAppendable": false,
+          "buyNowApplicable": false,
+          "socialProofInfo": {
+            "socialProofPriority": 1,
+            "categoryId": 20000000001146,
+            "categoryName": "Ayran",
+            "description": "Ayran kategorisinin en çok satan 1. ürünüdür"
+          },
+          "analytics": {
+            "seller_type": "INTERNAL",
+            "store_id": 20000000000607,
+            "seller_id": 20,
+            "seller_name": "Migros Sanal Market",
+            "category_name": "Ayran",
+            "category_ascendant_names": [
+              "Gazsız İçecek",
+              "İçecek"
+            ]
+          },
+          "productInstallmentInfo": {
+            "installmentApplicable": false,
+            "maxInstallmentCount": 1,
+            "installmentDescription": "<p><strong>Ödeme ve Taksit Seçenekleri Hakkında</strong><br>Sepetinizde taksit seçeneği birbirinden farklı ürünlerin yer alması halinde, uygulanabilecek taksit sayısı, taksit seçeneği en düşük olan ürün baz alınarak belirlenir.<br>Taksit ve vade farkı uygulamalarında tek taraflı değişiklik yapılması hakkı saklıdır.</p>"
+          }
+        },
+        {
+          "id": 20000005089580,
+          "storeId": 20000000000607,
+          "sku": "05089580",
+          "name": "Master Potato Orijinal Cips 160 G",
+          "brand": {
+            "name": "Master",
+            "id": 1528,
+            "prettyName": "master-b-5f8"
+          },
+          "category": {
+            "name": "Patates Cipsi",
+            "id": 20000000010233,
+            "prettyName": "patates-cipsi-c-27f9"
+          },
+          "categoryAscendants": [
+            {
+              "name": "Cips",
+              "id": 20000000001088,
+              "prettyName": "cips-c-440"
+            },
+            {
+              "name": "Atıştırmalık",
+              "id": 20000000070651,
+              "prettyName": "atistirmalik-c-113fb"
+            }
+          ],
+          "crmDiscountTags": [
+            {
+              "type": "CRM_DISCOUNT",
+              "tag": "50 TL SEPETTE 69,9 TL"
+            }
+          ],
+          "option": false,
+          "images": [
+            {
+              "urls": {
+                "PRODUCT_LIST": "https://images.migrosone.com/sanalmarket/product/05089580/5089580_1-554e2c-105x105.jpeg",
+                "PRODUCT_DETAIL": "https://images.migrosone.com/sanalmarket/product/05089580/5089580_1-554e2c.jpeg",
+                "PRODUCT_HD": "https://images.migrosone.com/sanalmarket/product/05089580/5089580_1-554e2c-1650x1650.jpeg",
+                "CART": "https://images.migrosone.com/sanalmarket/product/05089580/5089580_1-554e2c-46x46.jpeg"
+              },
+              "productId": 20000005089580
+            }
+          ],
+          "prettyName": "master-potato-orijinal-cips-160-g-p-4da92c",
+          "status": "IN_SALE",
+          "unit": "PIECE",
+          "initialIncrementAmount": 1,
+          "incrementAmount": 1,
+          "maxAmount": 8,
+          "unitAmount": 1,
+          "regularPrice": 12500,
+          "shownPrice": 12500,
+          "unitPrice": "(781,25 TL/Kg)",
+          "discountRate": 0,
+          "badges": [],
+          "groupBadgeMap": {
+            "MARKETING": [
+              {
+                "badgeId": 20000000000040,
+                "name": "Seç Al",
+                "description": "50 TL ve üzeri alışverişlerde farklı ürünlerde farklı indirim oranları uygulanacaktır. Kampanyadan faydalanabilmek için kampanyalı ürünler haricinde 50 TL'lik sepet oluşturman gerekmektedir. Her 50 TL'lik alışverişte seç al kampanyası geçerli olacaktır. İndirim sepette düşecektir. Kampanyalı ürünler mağaza stoklarıyla sınırlıdır. Ürünler dönemsel olarak değişmektedir. Ürün stoklarının anlık değişkenlik göstermesi nedeniyle siparişinizde tedarik edilemeyen ürünler bulunabilir. Bu durumunda, kampanya koşullarını sağladığınız ölçüde indirimden faydalanabilirsiniz. Satın almış olduğunuz ürün/ürünlerde iade talebinde bulunduğunuzda; sipariş içerisinde yararlanmış olduğunuz kampanya koşullarına uygun olarak indirim tutarı, iadesi talep edilen ürünlere bedeli oranında yansıtılacak olup iade ettiğiniz üründen söz konusu indirim tutarı düşülerek ücret iadesi gerçekleştirilecektir.",
+                "iconUrls": [
+                  {
+                    "badgeId": 20000000000040,
+                    "urls": {
+                      "LARGE": "https://images.migrosone.com/sanalmarket/product-badge/20000000000040/rozetler_120x120-62-99c145.png"
+                    }
+                  }
+                ],
+                "priority": 2,
+                "group": "MARKETING",
+                "validityPeriod": "Geçerlilik Süresi: 25 Aralık 2026 - 06 Ocak 2027"
+              }
+            ],
+            "ALL": [
+              {
+                "badgeId": 20000000000040,
+                "name": "Seç Al",
+                "description": "50 TL ve üzeri alışverişlerde farklı ürünlerde farklı indirim oranları uygulanacaktır. Kampanyadan faydalanabilmek için kampanyalı ürünler haricinde 50 TL'lik sepet oluşturman gerekmektedir. Her 50 TL'lik alışverişte seç al kampanyası geçerli olacaktır. İndirim sepette düşecektir. Kampanyalı ürünler mağaza stoklarıyla sınırlıdır. Ürünler dönemsel olarak değişmektedir. Ürün stoklarının anlık değişkenlik göstermesi nedeniyle siparişinizde tedarik edilemeyen ürünler bulunabilir. Bu durumunda, kampanya koşullarını sağladığınız ölçüde indirimden faydalanabilirsiniz. Satın almış olduğunuz ürün/ürünlerde iade talebinde bulunduğunuzda; sipariş içerisinde yararlanmış olduğunuz kampanya koşullarına uygun olarak indirim tutarı, iadesi talep edilen ürünlere bedeli oranında yansıtılacak olup iade ettiğiniz üründen söz konusu indirim tutarı düşülerek ücret iadesi gerçekleştirilecektir.",
+                "iconUrls": [
+                  {
+                    "badgeId": 20000000000040,
+                    "urls": {
+                      "LARGE": "https://images.migrosone.com/sanalmarket/product-badge/20000000000040/rozetler_120x120-62-99c145.png"
+                    }
+                  }
+                ],
+                "priority": 2,
+                "group": "MARKETING",
+                "validityPeriod": "Geçerlilik Süresi: 25 Aralık 2026 - 06 Ocak 2027"
+              }
+            ]
+          },
+          "referrerEventId": "1798397730648900997",
+          "sponsored": false,
+          "productNoteAppendable": false,
+          "buyNowApplicable": false,
+          "socialProofInfo": {
+            "socialProofPriority": 1,
+            "categoryId": 20000000010233,
+            "categoryName": "Patates Cipsi",
+            "description": "Patates Cipsi kategorisinin en çok satan 1. ürünüdür"
+          },
+          "analytics": {
+            "seller_type": "INTERNAL",
+            "store_id": 20000000000607,
+            "seller_id": 20,
+            "seller_name": "Migros Sanal Market",
+            "category_name": "Patates Cipsi",
+            "category_ascendant_names": [
+              "Cips",
+              "Atıştırmalık"
+            ]
+          },
+          "productInstallmentInfo": {
+            "installmentApplicable": false,
+            "maxInstallmentCount": 1,
+            "installmentDescription": "<p><strong>Ödeme ve Taksit Seçenekleri Hakkında</strong><br>Sepetinizde taksit seçeneği birbirinden farklı ürünlerin yer alması halinde, uygulanabilecek taksit sayısı, taksit seçeneği en düşük olan ürün baz alınarak belirlenir.<br>Taksit ve vade farkı uygulamalarında tek taraflı değişiklik yapılması hakkı saklıdır.</p>"
+          }
+        },
+        {
+          "id": 20000008010903,
+          "storeId": 20000000000607,
+          "sku": "08010903",
+          "name": "Coca-Cola 1,5 L",
+          "brand": {
+            "name": "Coca-Cola",
+            "id": 4716,
+            "prettyName": "coca-cola-b-126c"
+          },
+          "category": {
+            "name": "Kola",
+            "id": 20000000001125,
+            "prettyName": "kola-c-465"
+          },
+          "categoryAscendants": [
+            {
+              "name": "Gazlı İçecek",
+              "id": 20000000000128,
+              "prettyName": "gazli-icecek-c-80"
+            },
+            {
+              "name": "İçecek",
+              "id": 20000000000006,
+              "prettyName": "icecek-c-6"
+            }
+          ],
+          "crmDiscountTags": [],
+          "option": false,
+          "images": [
+            {
+              "urls": {
+                "PRODUCT_LIST": "https://images.migrosone.com/sanalmarket/product/08010903/8010903_yan-2e2bcb-105x105.jpg",
+                "PRODUCT_DETAIL": "https://images.migrosone.com/sanalmarket/product/08010903/8010903_yan-2e2bcb.jpg",
+                "PRODUCT_HD": "https://images.migrosone.com/sanalmarket/product/08010903/8010903_yan-2e2bcb-1650x1650.jpg",
+                "CART": "https://images.migrosone.com/sanalmarket/product/08010903/8010903_yan-2e2bcb-46x46.jpg"
+              },
+              "productId": 20000008010903
+            }
+          ],
+          "prettyName": "coca-cola-15-l-p-7a3c97",
+          "status": "IN_SALE",
+          "unit": "PIECE",
+          "initialIncrementAmount": 1,
+          "incrementAmount": 1,
+          "maxAmount": 6,
+          "unitAmount": 1,
+          "regularPrice": 8100,
+          "shownPrice": 7190,
+          "unitPrice": "(47,93 TL/Litre)",
+          "discountRate": 11,
+          "badges": [
+            {
+              "name": "PRICE_PROMOTED",
+              "value": "81,00 TL",
+              "colorCodes": [
+                "#808284",
+                "#ffe200"
+              ]
+            },
+            {
+              "name": "MIGROSKOP",
+              "value": "MİGROSKOP",
+              "colorCodes": [
+                "#FFF8E5",
+                "#4B4C4E"
+              ]
+            }
+          ],
+          "loyaltyPromotionId": 594218,
+          "groupBadgeMap": {
+            "MARKETING": [
+              {
+                "badgeId": 20000000000001,
+                "name": "Migroskop",
+                "description": "",
+                "iconUrls": [
+                  {
+                    "badgeId": 20000000000001,
+                    "urls": {
+                      "LARGE": "https://images.migrosone.com/sanalmarket/product-badge/20000000000001/rozetler_120x120-60-06aa26.png"
+                    }
+                  }
+                ],
+                "priority": 3,
+                "group": "MARKETING"
+              }
+            ],
+            "ALL": [
+              {
+                "badgeId": 20000000000001,
+                "name": "Migroskop",
+                "description": "",
+                "iconUrls": [
+                  {
+                    "badgeId": 20000000000001,
+                    "urls": {
+                      "LARGE": "https://images.migrosone.com/sanalmarket/product-badge/20000000000001/rozetler_120x120-60-06aa26.png"
+                    }
+                  }
+                ],
+                "priority": 3,
+                "group": "MARKETING"
+              }
+            ]
+          },
+          "referrerEventId": "1798397730648900997",
+          "sponsored": false,
+          "productNoteAppendable": false,
+          "buyNowApplicable": false,
+          "socialProofInfo": {
+            "socialProofPriority": 1,
+            "categoryId": 20000000001125,
+            "categoryName": "Kola",
+            "description": "Kola kategorisinin en çok satan 1. ürünüdür"
+          },
+          "analytics": {
+            "seller_type": "INTERNAL",
+            "store_id": 20000000000607,
+            "seller_id": 20,
+            "seller_name": "Migros Sanal Market",
+            "category_name": "Kola",
+            "category_ascendant_names": [
+              "Gazlı İçecek",
+              "İçecek"
+            ]
+          },
+          "productInstallmentInfo": {
+            "installmentApplicable": false,
+            "maxInstallmentCount": 1,
+            "installmentDescription": "<p><strong>Ödeme ve Taksit Seçenekleri Hakkında</strong><br>Sepetinizde taksit seçeneği birbirinden farklı ürünlerin yer alması halinde, uygulanabilecek taksit sayısı, taksit seçeneği en düşük olan ürün baz alınarak belirlenir.<br>Taksit ve vade farkı uygulamalarında tek taraflı değişiklik yapılması hakkı saklıdır.</p>"
+          }
+        },
+        {
+          "id": 20000012500386,
+          "storeId": 20000000000607,
+          "sku": "12500386",
+          "name": "Sütaş Süzme Yoğurt 750 G",
+          "brand": {
+            "name": "Sütaş",
+            "id": 730,
+            "prettyName": "sutas-b-2da"
+          },
+          "category": {
+            "name": "Süzme, Çeşnili Yoğurt",
+            "id": 20000000001041,
+            "prettyName": "suzme-cesnili-yogurt-c-411"
+          },
+          "categoryAscendants": [
+            {
+              "name": "Yoğurt",
+              "id": 20000000000110,
+              "prettyName": "yogurt-c-6e"
+            },
+            {
+              "name": "Süt, Kahvaltılık",
+              "id": 20000000000004,
+              "prettyName": "sut-kahvaltilik-c-4"
+            }
+          ],
+          "crmDiscountTags": [],
+          "option": false,
+          "images": [
+            {
+              "urls": {
+                "PRODUCT_LIST": "https://images.migrosone.com/sanalmarket/product/12500386/12500386-8c433e-105x105.jpg",
+                "PRODUCT_DETAIL": "https://images.migrosone.com/sanalmarket/product/12500386/12500386-8c433e.jpg",
+                "PRODUCT_HD": "https://images.migrosone.com/sanalmarket/product/12500386/12500386-8c433e-1650x1650.jpg",
+                "CART": "https://images.migrosone.com/sanalmarket/product/12500386/12500386-8c433e-46x46.jpg"
+              },
+              "productId": 20000012500386
+            }
+          ],
+          "prettyName": "sutas-suzme-yogurt-750-g-p-bebda2",
+          "status": "IN_SALE",
+          "unit": "PIECE",
+          "initialIncrementAmount": 1,
+          "incrementAmount": 1,
+          "maxAmount": 8,
+          "unitAmount": 1,
+          "regularPrice": 15995,
+          "shownPrice": 13995,
+          "unitPrice": "(186,60 TL/Kg)",
+          "discountRate": 13,
+          "badges": [
+            {
+              "name": "PRICE_PROMOTED",
+              "value": "159,95 TL",
+              "colorCodes": [
+                "#808284",
+                "#ffe200"
+              ]
+            },
+            {
+              "name": "MIGROSKOP",
+              "value": "MİGROSKOP",
+              "colorCodes": [
+                "#FFF8E5",
+                "#4B4C4E"
+              ]
+            }
+          ],
+          "loyaltyPromotionId": 594218,
+          "groupBadgeMap": {
+            "MARKETING": [
+              {
+                "badgeId": 20000000000001,
+                "name": "Migroskop",
+                "description": "",
+                "iconUrls": [
+                  {
+                    "badgeId": 20000000000001,
+                    "urls": {
+                      "LARGE": "https://images.migrosone.com/sanalmarket/product-badge/20000000000001/rozetler_120x120-60-06aa26.png"
+                    }
+                  }
+                ],
+                "priority": 3,
+                "group": "MARKETING"
+              }
+            ],
+            "ALL": [
+              {
+                "badgeId": 20000000000001,
+                "name": "Migroskop",
+                "description": "",
+                "iconUrls": [
+                  {
+                    "badgeId": 20000000000001,
+                    "urls": {
+                      "LARGE": "https://images.migrosone.com/sanalmarket/product-badge/20000000000001/rozetler_120x120-60-06aa26.png"
+                    }
+                  }
+                ],
+                "priority": 3,
+                "group": "MARKETING"
+              }
+            ]
+          },
+          "referrerEventId": "1798397730648900997",
+          "sponsored": false,
+          "productNoteAppendable": false,
+          "buyNowApplicable": false,
+          "socialProofInfo": {
+            "socialProofPriority": 1,
+            "categoryId": 20000000001041,
+            "categoryName": "Süzme, Çeşnili Yoğurt",
+            "description": "Süzme, Çeşnili Yoğurt kategorisinin en çok satan 1. ürünüdür"
+          },
+          "analytics": {
+            "seller_type": "INTERNAL",
+            "store_id": 20000000000607,
+            "seller_id": 20,
+            "seller_name": "Migros Sanal Market",
+            "category_name": "Süzme, Çeşnili Yoğurt",
+            "category_ascendant_names": [
+              "Yoğurt",
+              "Süt, Kahvaltılık"
+            ]
+          },
+          "productInstallmentInfo": {
+            "installmentApplicable": false,
+            "maxInstallmentCount": 1,
+            "installmentDescription": "<p><strong>Ödeme ve Taksit Seçenekleri Hakkında</strong><br>Sepetinizde taksit seçeneği birbirinden farklı ürünlerin yer alması halinde, uygulanabilecek taksit sayısı, taksit seçeneği en düşük olan ürün baz alınarak belirlenir.<br>Taksit ve vade farkı uygulamalarında tek taraflı değişiklik yapılması hakkı saklıdır.</p>"
+          }
+        }
+      ]
+    }
+  }
+}
