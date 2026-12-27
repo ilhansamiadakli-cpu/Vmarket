@@ -59,6 +59,25 @@ export function BasketTemplatesBar({
     return () => window.clearTimeout(timer);
   }, [feedback]);
 
+  useEffect(() => {
+    if (!showSaveForm) {
+      return;
+    }
+    const validKeys = new Set(basketItems.map((entry) => entry.product.productKey));
+    setSelectedKeys((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const key of prev) {
+        if (validKeys.has(key)) {
+          next.add(key);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [showSaveForm, basketItems]);
+
   const openSaveForm = () => {
     setSelectedKeys(new Set(basketItems.map((entry) => entry.product.productKey)));
     setShowSaveForm(true);

@@ -378,8 +378,10 @@ async fn import_local_backup_json(
 }
 
 #[tauri::command]
-fn list_backup_snapshots(state: State<'_, AppState>) -> Result<Vec<BackupSnapshotMeta>, AppError> {
-    state.backup.list_snapshots()
+async fn list_backup_snapshots(
+    state: State<'_, AppState>,
+) -> Result<Vec<BackupSnapshotMeta>, AppError> {
+    state.backup.list_snapshots().await
 }
 
 #[tauri::command]
@@ -399,24 +401,24 @@ async fn restore_backup_snapshot(
 }
 
 #[tauri::command]
-fn delete_backup_snapshot(
+async fn delete_backup_snapshot(
     snapshot_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    state.backup.delete_snapshot(&snapshot_id)
+    state.backup.delete_snapshot(&snapshot_id).await
 }
 
 #[tauri::command]
-fn get_backup_settings(state: State<'_, AppState>) -> Result<BackupSettings, AppError> {
-    state.backup.get_settings()
+async fn get_backup_settings(state: State<'_, AppState>) -> Result<BackupSettings, AppError> {
+    state.backup.get_settings().await
 }
 
 #[tauri::command]
-fn save_backup_settings(
+async fn save_backup_settings(
     auto_backup_enabled: bool,
     state: State<'_, AppState>,
 ) -> Result<BackupSettings, AppError> {
-    state.backup.save_settings(auto_backup_enabled)
+    state.backup.save_settings(auto_backup_enabled).await
 }
 
 #[tauri::command]

@@ -319,6 +319,30 @@ impl SqliteRepository {
             // ReplaceBasketAndTemplates modunda mevcut sepet ve sablonlar temizlenir;
             // products, price_history, location_profiles ve top_queries korunur.
             if mode == BackupImportMode::ReplaceBasketAndTemplates {
+                let existing_ids: Vec<String> = {
+                    let mut stmt = tx
+                        .prepare("SELECT id FROM basket_items")
+                        .map_err(map_db_err)?;
+                    let rows = stmt
+                        .query_map([], |row| row.get::<_, String>(0))
+                        .map_err(map_db_err)?;
+                    let mut ids = Vec::new();
+                    for row in rows {
+                        ids.push(row.map_err(map_db_err)?);
+                    }
+                    ids
+                };
+                let deleted_at = now_rfc3339();
+                for id in existing_ids {
+                    tx.execute(
+                        "INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at)
+                         VALUES ('basket_item', ?1, ?2)
+                         ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+                             deleted_at = MAX(sync_tombstones.deleted_at, excluded.deleted_at)",
+                        params![id, deleted_at],
+                    )
+                    .map_err(map_db_err)?;
+                }
                 tx.execute("DELETE FROM basket_items", [])
                     .map_err(map_db_err)?;
                 tx.execute("DELETE FROM basket_templates", [])

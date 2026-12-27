@@ -86,108 +86,29 @@ impl BackupService {
         self.repo.import_local_backup(payload, mode).await
     }
 
-    pub fn get_settings(&self) -> Result<BackupSettings, AppError> {
-        if !self.prefs_path.exists() {
-            return Ok(BackupSettings::default());
-        }
-        let raw = std::fs::read_to_string(&self.prefs_path).map_err(|err| {
-            AppError::new(
-                ErrorCode::SyncDeferred,
-                format!("Yedek ayarları okunamadı: {err}"),
-                true,
-            )
-            .with_source("backup")
-        })?;
-        let mut parsed: BackupSettings = serde_json::from_str(&raw).unwrap_or_default();
-        parsed.max_snapshots = parsed.max_snapshots.clamp(1, 50);
-        Ok(parsed)
+    pub async fn get_settings(&self) -> Result<BackupSettings, AppError> {
+        let prefs_path = self.prefs_path.clone();
+        run_fs_blocking(move || read_settings_sync(&prefs_path)).await
     }
 
-    pub fn save_settings(&self, auto_backup_enabled: bool) -> Result<BackupSettings, AppError> {
-        let mut settings = self.get_settings().unwrap_or_default();
-        settings.auto_backup_enabled = auto_backup_enabled;
-        settings.max_snapshots = settings.max_snapshots.clamp(1, 50);
-        self.write_settings(&settings)?;
-        Ok(settings)
+    pub async fn save_settings(
+        &self,
+        auto_backup_enabled: bool,
+    ) -> Result<BackupSettings, AppError> {
+        let prefs_path = self.prefs_path.clone();
+        run_fs_blocking(move || {
+            let mut settings = read_settings_sync(&prefs_path).unwrap_or_default();
+            settings.auto_backup_enabled = auto_backup_enabled;
+            settings.max_snapshots = settings.max_snapshots.clamp(1, 50);
+            write_settings_sync(&prefs_path, &settings)?;
+            Ok(settings)
+        })
+        .await
     }
 
-    fn write_settings(&self, settings: &BackupSettings) -> Result<(), AppError> {
-        let bytes = serde_json::to_vec_pretty(settings).map_err(|err| {
-            AppError::new(
-                ErrorCode::AdapterSchemaDrift,
-                format!("Yedek ayarları serileştirilemedi: {err}"),
-                false,
-            )
-            .with_source("backup")
-        })?;
-        atomic_write_file(&self.prefs_path, &bytes)
-    }
-
-    pub fn list_snapshots(&self) -> Result<Vec<BackupSnapshotMeta>, AppError> {
-        if !self.backups_dir.exists() {
-            return Ok(Vec::new());
-        }
-
-        let entries = std::fs::read_dir(&self.backups_dir).map_err(|err| {
-            AppError::new(
-                ErrorCode::SyncDeferred,
-                format!("Yedek klasörü okunamadı: {err}"),
-                true,
-            )
-            .with_source("backup")
-        })?;
-
-        let mut snapshots = Vec::new();
-        for entry in entries.flatten() {
-            let file_type = match entry.file_type() {
-                Ok(ft) => ft,
-                Err(_) => continue,
-            };
-            if !file_type.is_file() {
-                continue;
-            }
-            let file_name = entry.file_name();
-            let Some(name) = file_name.to_str() else {
-                continue;
-            };
-            if !name.starts_with(SNAPSHOT_PREFIX) || !name.ends_with(".json") {
-                continue;
-            }
-
-            let path = entry.path();
-            let Ok(raw) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(payload) = serde_json::from_str::<LocalBackupPayload>(&raw) else {
-                continue;
-            };
-            let size_bytes = entry
-                .metadata()
-                .map(|m| m.len())
-                .unwrap_or_else(|_| raw.len() as u64);
-            let kind = if name.ends_with("-auto.json") {
-                "auto".to_string()
-            } else {
-                "manual".to_string()
-            };
-
-            snapshots.push(BackupSnapshotMeta {
-                id: name.to_string(),
-                created_at: payload.exported_at,
-                kind,
-                profiles_count: payload.location_profiles.len(),
-                basket_items_count: payload.basket_items.len(),
-                templates_count: payload.basket_templates.len(),
-                size_bytes,
-            });
-        }
-
-        snapshots.sort_by(|a, b| {
-            b.created_at
-                .cmp(&a.created_at)
-                .then_with(|| b.id.cmp(&a.id))
-        });
-        Ok(snapshots)
+    pub async fn list_snapshots(&self) -> Result<Vec<BackupSnapshotMeta>, AppError> {
+        let backups_dir = self.backups_dir.clone();
+        run_fs_blocking(move || list_snapshots_sync(&backups_dir)).await
     }
 
     pub async fn create_snapshot(
@@ -201,68 +122,77 @@ impl BackupService {
         };
 
         let payload = self.repo.export_local_backup().await?;
-        let json = serde_json::to_string_pretty(&payload).map_err(|err| {
-            AppError::new(
-                ErrorCode::AdapterSchemaDrift,
-                format!("Yedek JSON oluşturulamadı: {err}"),
-                false,
-            )
-            .with_source("backup")
-        })?;
+        let backups_dir = self.backups_dir.clone();
+        let prefs_path = self.prefs_path.clone();
 
-        let stamp = Utc::now().format("%Y%m%d-%H%M%S");
-        let base_id = format!("{SNAPSHOT_PREFIX}{stamp}-{normalized_kind}.json");
-        let id = if self.backups_dir.join(&base_id).exists() {
-            let suffix = Ulid::new().to_string();
-            let short = &suffix[suffix.len().saturating_sub(6)..];
-            format!("{SNAPSHOT_PREFIX}{stamp}-{short}-{normalized_kind}.json")
-        } else {
-            base_id
-        };
+        run_fs_blocking(move || {
+            let json = serde_json::to_string_pretty(&payload).map_err(|err| {
+                AppError::new(
+                    ErrorCode::AdapterSchemaDrift,
+                    format!("Yedek JSON oluşturulamadı: {err}"),
+                    false,
+                )
+                .with_source("backup")
+            })?;
 
-        let target = self.backups_dir.join(&id);
-        atomic_write_file(&target, json.as_bytes())?;
+            let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+            let base_id = format!("{SNAPSHOT_PREFIX}{stamp}-{normalized_kind}.json");
+            let id = if backups_dir.join(&base_id).exists() {
+                let suffix = Ulid::new().to_string();
+                let short = &suffix[suffix.len().saturating_sub(6)..];
+                format!("{SNAPSHOT_PREFIX}{stamp}-{short}-{normalized_kind}.json")
+            } else {
+                base_id
+            };
 
-        let size_bytes = std::fs::metadata(&target)
-            .map(|m| m.len())
-            .unwrap_or_else(|_| json.len() as u64);
+            let target = backups_dir.join(&id);
+            atomic_write_file(&target, json.as_bytes())?;
 
-        let settings = self.get_settings().unwrap_or_default();
-        self.prune_old_snapshots(settings.max_snapshots)?;
+            let size_bytes = std::fs::metadata(&target)
+                .map(|m| m.len())
+                .unwrap_or_else(|_| json.len() as u64);
 
-        Ok(BackupSnapshotMeta {
-            id,
-            created_at: payload.exported_at,
-            kind: normalized_kind.to_string(),
-            profiles_count: payload.location_profiles.len(),
-            basket_items_count: payload.basket_items.len(),
-            templates_count: payload.basket_templates.len(),
-            size_bytes,
+            let settings = read_settings_sync(&prefs_path).unwrap_or_default();
+            prune_old_snapshots_sync(&backups_dir, settings.max_snapshots)?;
+
+            Ok(BackupSnapshotMeta {
+                id,
+                created_at: payload.exported_at,
+                kind: normalized_kind.to_string(),
+                profiles_count: payload.location_profiles.len(),
+                basket_items_count: payload.basket_items.len(),
+                templates_count: payload.basket_templates.len(),
+                size_bytes,
+            })
         })
+        .await
     }
 
     pub async fn restore_snapshot(
         &self,
         snapshot_id: &str,
     ) -> Result<BackupImportSummary, AppError> {
-        let valid_id = validate_snapshot_id(snapshot_id)?;
+        let valid_id = validate_snapshot_id(snapshot_id)?.to_string();
         let path = self.backups_dir.join(valid_id);
-        let raw = std::fs::read_to_string(&path).map_err(|err| {
-            AppError::new(
-                ErrorCode::AdapterSchemaDrift,
-                format!("Yedek dosyası okunamadı: {err}"),
-                false,
-            )
-            .with_source("backup")
-        })?;
+        let raw = run_fs_blocking(move || {
+            std::fs::read_to_string(&path).map_err(|err| {
+                AppError::new(
+                    ErrorCode::AdapterSchemaDrift,
+                    format!("Yedek dosyası okunamadı: {err}"),
+                    false,
+                )
+                .with_source("backup")
+            })
+        })
+        .await?;
         self.import_json_with_mode(&raw, BackupImportMode::ReplaceBasketAndTemplates)
             .await
     }
 
-    pub fn delete_snapshot(&self, snapshot_id: &str) -> Result<(), AppError> {
-        let valid_id = validate_snapshot_id(snapshot_id)?;
+    pub async fn delete_snapshot(&self, snapshot_id: &str) -> Result<(), AppError> {
+        let valid_id = validate_snapshot_id(snapshot_id)?.to_string();
         let path = self.backups_dir.join(valid_id);
-        match std::fs::remove_file(&path) {
+        run_fs_blocking(move || match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(AppError::new(
@@ -271,11 +201,12 @@ impl BackupService {
                 true,
             )
             .with_source("backup")),
-        }
+        })
+        .await
     }
 
     pub async fn maybe_run_auto_backup(&self) -> Result<Option<BackupSnapshotMeta>, AppError> {
-        let settings = self.get_settings()?;
+        let settings = self.get_settings().await?;
         if !settings.auto_backup_enabled {
             return Ok(None);
         }
@@ -287,7 +218,7 @@ impl BackupService {
         }
 
         let cutoff = Utc::now() - Duration::hours(AUTO_BACKUP_INTERVAL_HOURS);
-        let existing = self.list_snapshots()?;
+        let existing = self.list_snapshots().await?;
         let has_recent = existing.iter().any(|snap| {
             DateTime::parse_from_rfc3339(&snap.created_at)
                 .map(|dt| dt.with_timezone(&Utc) >= cutoff)
@@ -299,18 +230,131 @@ impl BackupService {
 
         self.create_snapshot(Some("auto")).await.map(Some)
     }
+}
 
-    fn prune_old_snapshots(&self, max_snapshots: usize) -> Result<(), AppError> {
-        let limit = max_snapshots.clamp(1, 50);
-        let snapshots = self.list_snapshots()?;
-        if snapshots.len() <= limit {
-            return Ok(());
-        }
-        for stale in snapshots.into_iter().skip(limit) {
-            let _ = std::fs::remove_file(self.backups_dir.join(&stale.id));
-        }
-        Ok(())
+async fn run_fs_blocking<F, T>(op: F) -> Result<T, AppError>
+where
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::task::spawn_blocking(op)
+        .await
+        .map_err(|err| {
+            AppError::new(
+                ErrorCode::SyncDeferred,
+                format!("Yedek dosya görevi tamamlanamadı: {err}"),
+                true,
+            )
+            .with_source("backup")
+        })?
+}
+
+fn read_settings_sync(prefs_path: &Path) -> Result<BackupSettings, AppError> {
+    if !prefs_path.exists() {
+        return Ok(BackupSettings::default());
     }
+    let raw = std::fs::read_to_string(prefs_path).map_err(|err| {
+        AppError::new(
+            ErrorCode::SyncDeferred,
+            format!("Yedek ayarları okunamadı: {err}"),
+            true,
+        )
+        .with_source("backup")
+    })?;
+    let mut parsed: BackupSettings = serde_json::from_str(&raw).unwrap_or_default();
+    parsed.max_snapshots = parsed.max_snapshots.clamp(1, 50);
+    Ok(parsed)
+}
+
+fn write_settings_sync(prefs_path: &Path, settings: &BackupSettings) -> Result<(), AppError> {
+    let bytes = serde_json::to_vec_pretty(settings).map_err(|err| {
+        AppError::new(
+            ErrorCode::AdapterSchemaDrift,
+            format!("Yedek ayarları serileştirilemedi: {err}"),
+            false,
+        )
+        .with_source("backup")
+    })?;
+    atomic_write_file(prefs_path, &bytes)
+}
+
+fn list_snapshots_sync(backups_dir: &Path) -> Result<Vec<BackupSnapshotMeta>, AppError> {
+    if !backups_dir.exists() {
+        return Ok(Vec::new());
+    }
+
+    let entries = std::fs::read_dir(backups_dir).map_err(|err| {
+        AppError::new(
+            ErrorCode::SyncDeferred,
+            format!("Yedek klasörü okunamadı: {err}"),
+            true,
+        )
+        .with_source("backup")
+    })?;
+
+    let mut snapshots = Vec::new();
+    for entry in entries.flatten() {
+        let file_type = match entry.file_type() {
+            Ok(ft) => ft,
+            Err(_) => continue,
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if !name.starts_with(SNAPSHOT_PREFIX) || !name.ends_with(".json") {
+            continue;
+        }
+
+        let path = entry.path();
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(payload) = serde_json::from_str::<LocalBackupPayload>(&raw) else {
+            continue;
+        };
+        let size_bytes = entry
+            .metadata()
+            .map(|m| m.len())
+            .unwrap_or_else(|_| raw.len() as u64);
+        let kind = if name.ends_with("-auto.json") {
+            "auto".to_string()
+        } else {
+            "manual".to_string()
+        };
+
+        snapshots.push(BackupSnapshotMeta {
+            id: name.to_string(),
+            created_at: payload.exported_at,
+            kind,
+            profiles_count: payload.location_profiles.len(),
+            basket_items_count: payload.basket_items.len(),
+            templates_count: payload.basket_templates.len(),
+            size_bytes,
+        });
+    }
+
+    snapshots.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    Ok(snapshots)
+}
+
+fn prune_old_snapshots_sync(backups_dir: &Path, max_snapshots: usize) -> Result<(), AppError> {
+    let limit = max_snapshots.clamp(1, 50);
+    let snapshots = list_snapshots_sync(backups_dir)?;
+    if snapshots.len() <= limit {
+        return Ok(());
+    }
+    for stale in snapshots.into_iter().skip(limit) {
+        let _ = std::fs::remove_file(backups_dir.join(&stale.id));
+    }
+    Ok(())
 }
 
 fn validate_snapshot_id(snapshot_id: &str) -> Result<&str, AppError> {
@@ -322,6 +366,7 @@ fn validate_snapshot_id(snapshot_id: &str) -> Result<&str, AppError> {
         || trimmed.contains('\0')
         || trimmed.starts_with('.')
         || trimmed == PREFS_FILENAME
+        || !trimmed.starts_with(SNAPSHOT_PREFIX)
         || !trimmed.ends_with(".json")
     {
         return Err(AppError::new(
@@ -437,18 +482,20 @@ mod tests {
         let service = BackupService::new(src_repo.clone(), &temp_dir);
 
         // maxSnapshots = 2 rotasyonu test et
-        service
-            .write_settings(&BackupSettings {
+        write_settings_sync(
+            &service.prefs_path,
+            &BackupSettings {
                 auto_backup_enabled: true,
                 max_snapshots: 2,
-            })
-            .expect("write prefs");
+            },
+        )
+        .expect("write prefs");
 
         let s1 = service.create_snapshot(Some("manual")).await.expect("s1");
         let s2 = service.create_snapshot(Some("manual")).await.expect("s2");
         let s3 = service.create_snapshot(Some("auto")).await.expect("s3");
 
-        let list = service.list_snapshots().await_or_sync();
+        let list = service.list_snapshots().await.expect("list snapshots");
         assert_eq!(list.len(), 2, "max_snapshots=2 rotasyonu en eskiyi silmeli");
         assert!(list.iter().any(|s| s.id == s3.id));
         assert_eq!(s3.kind, "auto");
@@ -463,8 +510,11 @@ mod tests {
         assert_eq!(summary.basket_items, 1);
 
         // Silme
-        dst_service.delete_snapshot(&s3.id).expect("delete");
-        let after_del = dst_service.list_snapshots().expect("list after del");
+        dst_service.delete_snapshot(&s3.id).await.expect("delete");
+        let after_del = dst_service
+            .list_snapshots()
+            .await
+            .expect("list after del");
         assert!(!after_del.iter().any(|s| s.id == s3.id));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
@@ -482,11 +532,11 @@ mod tests {
         seed_repo(&repo).await;
 
         // Kapaliysa -> oto-yedek alinmaz
-        service.save_settings(false).expect("disable");
+        service.save_settings(false).await.expect("disable");
         assert!(service.maybe_run_auto_backup().await.expect("disabled").is_none());
 
         // Acinca -> ilk cagri "auto" alir, ikinci cagri 24s soguma suresi nedeniyle None doner
-        service.save_settings(true).expect("enable");
+        service.save_settings(true).await.expect("enable");
         let first = service.maybe_run_auto_backup().await.expect("first");
         assert!(first.is_some());
         assert_eq!(first.as_ref().map(|s| s.kind.as_str()), Some("auto"));
@@ -508,12 +558,13 @@ mod tests {
             "sub/file.json",
             "sub\\file.json",
             "backup_prefs.json",
+            "other-file.json",
             "not-json.txt",
             ".hidden.json",
             "",
         ] {
             assert!(service.restore_snapshot(bad).await.is_err(), "restore should reject {bad}");
-            assert!(service.delete_snapshot(bad).is_err(), "delete should reject {bad}");
+            assert!(service.delete_snapshot(bad).await.is_err(), "delete should reject {bad}");
         }
 
         let _ = std::fs::remove_dir_all(&temp_dir);
@@ -615,14 +666,5 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
-    trait SyncListExt {
-        fn await_or_sync(self) -> Vec<BackupSnapshotMeta>;
-    }
-    impl SyncListExt for Result<Vec<BackupSnapshotMeta>, AppError> {
-        fn await_or_sync(self) -> Vec<BackupSnapshotMeta> {
-            self.expect("list snapshots")
-        }
     }
 }

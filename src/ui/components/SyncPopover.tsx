@@ -231,7 +231,7 @@ export function SyncPopover({
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
-        URL.revokeObjectURL(url);
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         downloaded = true;
       } catch {
         downloaded = false;

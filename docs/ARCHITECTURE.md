@@ -10,14 +10,14 @@ Bu belge, Vmarket'in güncel katman sınırlarını, ana veri akışlarını, mo
 flowchart TB
     subgraph Frontend ["Frontend (WebView)"]
         UI["src/ui/ (Saf Sunum + tokens.css)"]
-        Core["src/core/ (Headless Store, IPC, Sıralama)"]
+        Core["src/core/ (Headless Store, IPC, Sıralama, tr-locations.json, share.ts)"]
     end
 
     UI <--> Core
     Core <--> IPC["Tauri v2 IPC (Result<T, AppError>)"]
 
     subgraph RustCore ["src-tauri/src/ (Paylaşımlı lib.rs Çekirdeği)"]
-        Services["services/ (Search, Basket, Aktuel, Sync)"]
+        Services["services/ (Search, Basket, Aktuel, Sync, Backup)"]
         Domain["domain/ (normalizer, optimizer, history, models)"]
         Adapters["adapters/ (MarketSourceAdapter, AktuelSourceAdapter)"]
         Storage["storage/ (StorageRepository Trait)"]
@@ -34,7 +34,7 @@ flowchart TB
 ```
 
 ### Değişmez Sınır Kuralları
-- **`src/core/`:** Yalnızca Tauri `invoke` çağrıları, TypeScript tipleri, debounce + iptal yönetimli `MarketRadarStore`, birim fiyat sıralaması ve hata çevirilerini barındırır. **CSS veya UI bileşeni içeremez.**
+- **`src/core/`:** Yalnızca Tauri `invoke` çağrıları, TypeScript tipleri, debounce + iptal yönetimli `MarketRadarStore`, birim fiyat sıralaması, hata çevirileri, çevrimdışı 81 il / 973 ilçe konum veri seti (`tr-locations.json`) ve sepet paylaşım biçimlendiricisini (`share.ts`) barındırır. **CSS veya UI bileşeni içeremez.**
 - **`src/ui/`:** Yalnızca `src/core/` verisini ve aksiyonlarını tüketen değiştirilebilir sunum bileşenleri ile `tokens.css` (Koyu/Açık tema) dosyasını barındırır. **Sepet optimizasyonu, birim fiyat hesabı, `Muadil` seçimi veya fiyat geçmişi matematiği içermez.**
 - **`src-tauri/src/domain/`:** Ağ ve veritabanından tamamen izole, saf ve deterministik iş mantığı (`normalizer.rs`, `optimizer.rs`, `history.rs`, `models.rs`).
 - **`src-tauri/src/adapters/`:** Her market/aktüel kaynağı `MarketSourceAdapter` veya `AktuelSourceAdapter` trait'ini uygular; tek kaynağın çökmesi veya yavaşlaması diğer kaynakları iptal etmez (kısmi başarı). Tüm dış HTTP istekleri `connect_timeout = 3 sn`, `timeout = 6 sn` ve `CancellationToken` ile korunur; JSON/HTML parse işlemlerinde `unwrap()` / `expect()` / `panic!()` kullanılmaz.
@@ -54,14 +54,15 @@ flowchart TB
 5. **Çevrimdışı fallback:** Tüm adaptörler başarısız olursa önce süresi dolmuş `search_cache` (`is_stale = true`), o da yoksa Türkçe ASCII katlanmış `products_fts` (FTS5) yerel indeksi döndürülür.
 6. **Temiz İlk 20 (`top_queries`):** Ham/debounce yarım aramalar `top_queries` tablosuna **asla yazılmaz**; yalnızca kullanıcının tıklayıp detayını açtığı (`record_product_view`) veya sepete eklediği (`add_basket_item`) gerçek ürünler (`canonical_product_key IS NOT NULL AND view_count > 0`) kaydedilir.
 
-### 2.2. Market Defteri, Bölünmüş Sepet Optimizasyonu ve `Muadil` Motoru
-1. `basket_items` (aynı `product_key` eklendiğinde `UNIQUE` indeks üzerinden adet artar) ve `optimizer_settings` (varsayılan: `max_stores = 2`, `min_savings_try = 50.0`) yüklenir.
-2. `get_profile_catalog_offers` aktif profildeki şubelerden aynı kategori ve mevcut ürün anahtarlarına ait aday havuzunu getirir.
-3. `domain/optimizer.rs` tüm kıyaslamaları normalize birim fiyat (`TL/kg`, `TL/L`, `TL/adet`) üzerinden yapar:
+### 2.2. Market Defteri, Tekrar Kullanılabilir Şablonlar ve Bölünmüş Sepet Optimizasyonu
+1. **Tek Aktif Market Defteri & Şablonlar:** `basket_items` (aynı `product_key` eklendiğinde `UNIQUE` indeks üzerinden adet artar) ve `optimizer_settings` (varsayılan: `max_stores = 2`, `min_savings_try = 50.0`) yüklenir. Sık kullanılan listeler `0007_basket_templates.sql` (`basket_templates` + `basket_template_items`, `storage/sqlite/templates.rs`) ile şablon olarak saklanır. Kullanıcı `BasketTemplatesBar.tsx` üzerinden seçili kalemlerle veya boş şablon oluşturabilir, şablonları atomik tek transaction ile aktif deftere uygulayabilir ve `ProductDetailPanel.tsx` içinden arama sonucundaki bir ürünü sepeti kirletmeden doğrudan bir şablona ekleyebilir.
+2. **İzole Paralel Fiyat Yenileme:** `BasketService::refresh_prices_with_options`, `SearchService::search_isolated` kullanarak aktif aramanın iptal token'ını etkilemeden `Semaphore(3)` + `JoinSet` kontrollü paralellikle sepetteki kalemlerin fiyatlarını yeniler. `force = false` açılış/arka plan kontrollerinde yalnızca en son gözlemi **`>6 saat`** bayat olan kalemler sessizce güncellenir.
+3. `get_profile_catalog_offers` aktif profildeki şubelerden aynı kategori ve mevcut ürün anahtarlarına ait aday havuzunu getirir.
+4. `domain/optimizer.rs` tüm kıyaslamaları normalize birim fiyat (`TL/kg`, `TL/L`, `TL/adet`) üzerinden yapar:
    - **Birebir eşleşme** varsa doğrudan o ürün seçilir.
    - Yoksa aynı kategori, aynı birim tipi, `±35%` gramaj sınırı, alt-tip koruması (ör. *kaşar* yerine *lor* seçilmez) ve shrinkflation koruması ile en ucuz aday seçilip **`Muadil`** olarak işaretlenir.
    - Eksik ürünler sessizce yutulmaz; `OPT_PARTIAL_STOCK` uyarısı ile listelenir.
-4. **Tek Market vs. Bölünmüş Sepet:** En ucuz tek market ile en fazla `max_stores` marketli bölünmüş plan kıyaslanır. Tasarruf `min_savings_try` eşiğini karşılamıyorsa tek market önerilir. Markette alınan kalemler işaretlendikçe **Kalan tutar** güncellenir.
+5. **Tek Market vs. Bölünmüş Sepet:** En ucuz tek market ile en fazla `max_stores` marketli bölünmüş plan kıyaslanır. Tasarruf `min_savings_try` eşiğini karşılamıyorsa tek market önerilir. Markette alınan kalemler işaretlendikçe **Kalan tutar** güncellenir; `src/core/share.ts` planı paylaşılabilir düz metne biçimlendirir.
 
 ### 2.3. 30 Günlük Delta Fiyat Geçmişi
 - `price_history` tablosu **append-only delta** mantığıyla çalışır: `(product_key, store_id)` için en son kayıtlı fiyat yeni fiyatla aynıysa (`|Δ| < 0.005`) yeni satır eklenmez, yalnızca `last_seen_at` güncellenir. Fiyat değiştiğinde yeni ULID kimlikli satır eklenir.
@@ -80,8 +81,15 @@ flowchart TB
   - Pull pipeline'ı cihaz saati yerine `last_pulled_rev == 0` için tüm satırları, `last_pulled_rev > 0` için `WHERE server_rev > ?1` satırlarını çeker; böylece çevrimdışı oluşturulup geç gönderilen kayıtlar diğer cihazlarda **kaybolmaz**.
   - `ensure_remote_schema`, v1.0 ile açılmış uzak veritabanlarında `PRAGMA table_info` + `ALTER TABLE ... ADD COLUMN server_rev` ile geriye dönük güvenli yükseltme yapar.
 - **Birleştirme sırası ve LWW (`sync_store.rs`):** `products` → `location_profiles` → `stores` (doğrulanmış `location_profile_id` + `updated_at` LWW tek sorguda) → `basket_items` (`UNIQUE(product_key)` + tombstone koruması) → `top_queries` (`MAX(view_count)`) → `optimizer_settings` (LWW) → `price_history` (ULID delta append-only merge) → `sync_tombstones` (silme yayılımı).
-- **Kapsam dışı önbellekler:** `search_cache` (4s TTL) ve `aktuel_deals` / `aktuel_sync_state` (6s TTL) senkronize edilmez.
+- **Kapsam dışı tablolar ve önbellekler:** `search_cache` (4s TTL) ve `aktuel_deals` / `aktuel_sync_state` (6s TTL) senkronize edilmez. `basket_templates` ve `basket_template_items` tabloları şu an yalnızca **yerel JSON yedekleme / snapshot geçmişi** kapsamındadır; Turso bulut senkronizasyonuna dahil değildir.
 - **Kimlik bilgisi güvenliği:** `sync_config.json` Unix'te `0600` izniyle uygulama veri dizininde tutulur. `SyncCredentials` `Debug` çıktısında ve tüm hata/log mesajlarında token `[REDACTED]` olarak maskelenir. Ağ hataları yerel veriye dokunmadan `SYNC_DEFERRED` döndürür.
+
+### 2.6. Yerel JSON Yedekleme ve Uygulama İçi Snapshot Geçmişi
+- `services/backup.rs` ve `storage/sqlite/backup.rs`, konum profillerini, aktif Market Defterini, şablonları, referans verilen ürünleri, `optimizer_settings` ve `top_queries` kayıtlarını taşınabilir JSON (`schema_version = 1`) olarak dışa/içe aktarır.
+- **Snapshot geçmişi (`backups/`):** Uygulama veri dizini altındaki `backups/` klasöründe `vmarket-snap-*.json` adlandırmasıyla atomik dosya yazımı yapılır; varsayılan olarak en fazla **10 yedek** tutulur (eski snapshot'lar otomatik budanır) ve günlük (**24 saat** soğuma süreli) otomatik yedekleme desteklenir. Tüm dosya I/O işlemleri `spawn_blocking` üzerinde non-blocking çalışır.
+- **Geri yükleme modları:**
+  - Harici `.json` dosyasından içe aktarma **`Merge`** modunda çalışır (mevcut aktif konum profili ve diğer veriler korunarak birleştirilir).
+  - Uygulama içi geçmiş snapshot'tan geri yükleme **`ReplaceBasketAndTemplates`** modunda çalışır: mevcut `basket_items` silinmeden önce kimlikleri `sync_tombstones` tablosuna yazılır, ardından geri yüklenen kalemlerin tombstone'ları temizlenir; böylece silinen kalemler Turso senkronizasyonunda geri gelmez.
 
 ---
 
@@ -89,21 +97,23 @@ flowchart TB
 
 | Dosya | Sorumluluk |
 | :--- | :--- |
-| `mod.rs` | `SqliteRepository` yapısı, `open` / `open_in_memory`, `WAL` & migration kurulumu (`0001`–`0005`), ortak helper'lar, `is_cache_fresh` ve `StorageRepository` trait delegasyonu |
+| `mod.rs` | `SqliteRepository` yapısı, `open` / `open_in_memory`, `WAL` & migration kurulumu (`0001`–`0007`), ortak helper'lar, `is_cache_fresh` ve `StorageRepository` trait delegasyonu |
 | `locations.rs` | `location_profiles` ve `stores` CRUD, tek aktif profil kısıtı ve 24 saat şube önbelleği |
 | `catalog.rs` | `products` upsert, FTS5 Türkçe yerel arama, delta `price_history`, 4 saat `search_cache`, gerçek ürün odaklı `top_queries` |
 | `basket.rs` | `basket_items` CRUD + silme tombstone'ları, `optimizer_settings` ve `Muadil` aday havuzu (`get_profile_catalog_offers`) |
+| `templates.rs` | `basket_templates` ve `basket_template_items` CRUD, doğrudan şablona ürün ekleme ve atomik toplu şablon uygulama |
+| `backup.rs` | Yerel JSON yedek dışa aktarımı ve `Merge` / `ReplaceBasketAndTemplates` (+ `sync_tombstones` korumalı) içe aktarımı |
 | `aktuel.rs` | `aktuel_deals` ve 6 saat TTL `aktuel_sync_state` |
 | `sync_store.rs` | `sync_state` (`last_pulled_rev` dahil), `collect_sync_changes_since` ve FK-güvenli/LWW `apply_remote_sync_changes` |
-| `tests.rs` | Offline SQLite birim testleri (WAL, tek aktif profil, FTS5, delta geçmiş, migration temizliği, sepet/aktüel) |
+| `tests.rs` | Offline SQLite birim testleri (WAL, tek aktif profil, FTS5, delta geçmiş, migration temizliği, sepet/şablon/yedek/aktüel) |
 
 ---
 
 ## 4. Donmuş Migration Politikası ve F-Droid Açık Kaynak Kısıtı
 
-### Donmuş Migration'lar (`0001`–`0005`)
-- `src-tauri/migrations/0001_initial_schema.sql` .. `0005_sync_revision.sql` dosyaları canlı cihazlarda uygulanmış durumdadır ve **değiştirilemez (immutable)** kabul edilir.
-- Her yeni yerel şema değişikliği kullanıcı onayıyla (Anayasa Onay Kapısı #1) yalnızca **`0006_*.sql` ve üzeri** numaralı yeni migration dosyası olarak eklenir.
+### Donmuş Migration'lar (`0001`–`0007`)
+- `src-tauri/migrations/0001_initial_schema.sql` .. `0007_basket_templates.sql` dosyaları canlı cihazlarda uygulanmış durumdadır ve **değiştirilemez (immutable)** kabul edilir.
+- Her yeni yerel şema değişikliği kullanıcı onayıyla (Anayasa Onay Kapısı #1) yalnızca **`0008_*.sql` ve üzeri** numaralı yeni migration dosyası olarak eklenir.
 
 ### F-Droid %100 Açık Kaynak Uyumluluğu
 - Android derlemesinde **sıfır** kapalı/tescilli bağımlılık bulunur: Google Play Services, Firebase, FCM, reklam veya analitik SDK'sı kullanılmaz.

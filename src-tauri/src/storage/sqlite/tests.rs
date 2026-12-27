@@ -1103,3 +1103,146 @@
         assert_eq!(basket.len(), 2);
         assert!(!basket.iter().any(|b| b.product.product_key == "p-3"));
     }
+
+    #[tokio::test]
+    async fn replace_backup_records_tombstones_only_for_deleted_basket_items() {
+        use crate::domain::models::BackupImportMode;
+
+        let repo = SqliteRepository::open_in_memory().expect("db");
+        let now = now_rfc3339();
+
+        repo.upsert_products(&[
+            sample_product("p-keep", "Korunan Sut 1 L"),
+            sample_product("p-drop", "Silinecek Peynir 500 g"),
+        ])
+        .await
+        .expect("products");
+
+        // Ilk durumda yalnizca p-keep sepette -> yedek al
+        let kept_item = repo
+            .add_basket_item("p-keep", 2, Some("Sabit"))
+            .await
+            .expect("add keep");
+        let backup_payload = repo.export_local_backup().await.expect("export");
+
+        // Yedekten sonra p-drop sepete eklenir
+        let dropped_item = repo
+            .add_basket_item("p-drop", 1, None)
+            .await
+            .expect("add drop");
+
+        // ReplaceBasketAndTemplates ile yedegi geri yukle
+        repo.import_local_backup(backup_payload, BackupImportMode::ReplaceBasketAndTemplates)
+            .await
+            .expect("replace import");
+
+        // Sepette yalnizca p-keep kalmali
+        let basket = repo.list_basket_items(None).await.expect("basket");
+        assert_eq!(basket.len(), 1);
+        assert_eq!(basket[0].item.id, kept_item.id);
+
+        // sync_tombstones: p-drop yazilmis olmali, geri yuklenen p-keep silinmis olmali
+        let tombstones: Vec<String> = repo
+            .run_blocking(|conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT entity_id FROM sync_tombstones WHERE entity_type = 'basket_item'",
+                    )
+                    .map_err(map_db_err)?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(map_db_err)?;
+                let mut ids = Vec::new();
+                for row in rows {
+                    ids.push(row.map_err(map_db_err)?);
+                }
+                Ok(ids)
+            })
+            .await
+            .expect("tombstones");
+
+        assert!(
+            tombstones.contains(&dropped_item.id),
+            "silinen eski basket_item tombstone'a yazilmali"
+        );
+        assert!(
+            !tombstones.contains(&kept_item.id),
+            "geri yuklenen basket_item tombstone'da kalmamali"
+        );
+        let _ = now;
+    }
+
+    #[tokio::test]
+    async fn apply_basket_template_is_atomic_and_preserves_existing_quantities_and_clamps() {
+        let repo = SqliteRepository::open_in_memory().expect("db");
+
+        repo.upsert_products(&[
+            sample_product("p-1", "Sutas Sut 1 L"),
+            sample_product("p-2", "Teksut Kasar 700 g"),
+            sample_product("p-3", "Caykur Cay 1000 g"),
+        ])
+        .await
+        .expect("products");
+
+        // Sablon olustur: p-1 (2 adet, notlu), p-2 (5 adet), p-3 (95 adet)
+        let init_1 = repo
+            .add_basket_item("p-1", 2, Some("Sablon notu"))
+            .await
+            .expect("init 1");
+        let init_2 = repo.add_basket_item("p-2", 5, None).await.expect("init 2");
+        let init_3 = repo
+            .add_basket_item("p-3", 95, Some("Stok"))
+            .await
+            .expect("init 3");
+
+        let tpl = repo
+            .save_basket_as_template("Toplu Sablon", None)
+            .await
+            .expect("save tpl");
+
+        // Sepeti temizle, ardindan p-1 (3 adet, checked) ve p-3 (10 adet) ekle
+        repo.remove_basket_item(&init_1.id).await.expect("rm 1");
+        repo.remove_basket_item(&init_2.id).await.expect("rm 2");
+        repo.remove_basket_item(&init_3.id).await.expect("rm 3");
+
+        let existing_1 = repo
+            .add_basket_item("p-1", 3, Some("Eski not"))
+            .await
+            .expect("existing 1");
+        repo.update_basket_item(&existing_1.id, None, None, Some(true))
+            .await
+            .expect("check 1");
+        repo.add_basket_item("p-3", 10, None)
+            .await
+            .expect("existing 3");
+
+        // Sablonu tek islemde uygula
+        let applied = repo
+            .apply_basket_template(&tpl.id, None)
+            .await
+            .expect("apply template");
+        assert_eq!(applied, 3);
+
+        let basket = repo.list_basket_items(None).await.expect("basket");
+        assert_eq!(basket.len(), 3);
+
+        let b1 = basket
+            .iter()
+            .find(|b| b.product.product_key == "p-1")
+            .expect("b1");
+        assert_eq!(b1.item.quantity, 5, "3 + 2 = 5 olmali");
+        assert!(!b1.item.is_checked, "tekrar eklenen urun is_checked=false olmali");
+        assert_eq!(b1.item.note.as_deref(), Some("Sablon notu"));
+
+        let b2 = basket
+            .iter()
+            .find(|b| b.product.product_key == "p-2")
+            .expect("b2");
+        assert_eq!(b2.item.quantity, 5);
+
+        let b3 = basket
+            .iter()
+            .find(|b| b.product.product_key == "p-3")
+            .expect("b3");
+        assert_eq!(b3.item.quantity, 99, "10 + 95 degeri 99'a sinirlanmali");
+    }

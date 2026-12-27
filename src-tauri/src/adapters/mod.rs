@@ -5,6 +5,7 @@ use crate::domain::models::{AktuelDeal, LocationProfile, PriceObservation, Produ
 use crate::error::AppError;
 use async_trait::async_trait;
 use futures::future::join_all;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -24,6 +25,7 @@ pub struct AdapterSearchBatch {
 pub struct AktuelBatch {
     pub deals: Vec<AktuelDeal>,
     pub warnings: Vec<AppError>,
+    pub succeeded_sources: HashSet<String>,
 }
 
 #[async_trait]
@@ -53,7 +55,7 @@ pub async fn fetch_aktuel_partial(
             )
             .await;
 
-            match result {
+            let outcome = match result {
                 Ok(inner) => inner,
                 Err(_) => Err(AppError::new(
                     crate::error::ErrorCode::NetTimeout,
@@ -63,7 +65,8 @@ pub async fn fetch_aktuel_partial(
                     true,
                 )
                 .with_source(source_id)),
-            }
+            };
+            (source_id, outcome)
         }
     });
 
@@ -71,14 +74,22 @@ pub async fn fetch_aktuel_partial(
     let mut merged = AktuelBatch::default();
     let mut succeeded = 0_usize;
 
-    for res in results {
+    for (source_id, res) in results {
         match res {
             Ok(batch) => {
                 succeeded += 1;
+                merged.succeeded_sources.insert(source_id.to_string());
                 merged.deals.extend(batch.deals);
                 merged.warnings.extend(batch.warnings);
             }
-            Err(err) => merged.warnings.push(err),
+            Err(err) => {
+                let err = if err.source.is_none() {
+                    err.with_source(source_id)
+                } else {
+                    err
+                };
+                merged.warnings.push(err);
+            }
         }
     }
 

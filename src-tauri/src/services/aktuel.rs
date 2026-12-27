@@ -12,6 +12,7 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 pub const AKTUEL_CACHE_TTL_HOURS: i64 = 6;
+pub const AKTUEL_RETRY_COOLDOWN_MINS: i64 = 10;
 const MAX_BADGES_PER_PRODUCT: usize = 2;
 
 pub struct AktuelService {
@@ -65,25 +66,29 @@ impl AktuelService {
         let now_iso = now.to_rfc3339_opts(SecondsFormat::Secs, true);
         let expires_iso = (now + Duration::hours(AKTUEL_CACHE_TTL_HOURS))
             .to_rfc3339_opts(SecondsFormat::Secs, true);
+        let retry_expires_iso = (now + Duration::minutes(AKTUEL_RETRY_COOLDOWN_MINS))
+            .to_rfc3339_opts(SecondsFormat::Secs, true);
 
         let mut fetched_count = 0_usize;
-        if succeeded > 0 && !batch.deals.is_empty() {
-            for adapter in &self.adapters {
-                let source_id = adapter.source_id();
-                let owned: Vec<AktuelDeal> = batch
-                    .deals
-                    .iter()
-                    .filter(|d| d.source_adapter == source_id)
-                    .cloned()
-                    .collect();
+        for adapter in &self.adapters {
+            let source_id = adapter.source_id();
+            let adapter_succeeded = batch.succeeded_sources.contains(source_id);
+            let owned: Vec<AktuelDeal> = batch
+                .deals
+                .iter()
+                .filter(|d| d.source_adapter == source_id)
+                .cloned()
+                .collect();
+            let last_error_code = batch
+                .warnings
+                .iter()
+                .find(|w| w.source.as_deref() == Some(source_id))
+                .map(|w| format!("{:?}", w.code));
+
+            if adapter_succeeded && !(owned.is_empty() && last_error_code.is_some()) {
                 if !owned.is_empty() {
                     fetched_count += self.repo.upsert_aktuel_deals(source_id, &owned).await?;
                 }
-                let last_error_code = batch
-                    .warnings
-                    .iter()
-                    .find(|w| w.source.as_deref() == Some(source_id))
-                    .map(|w| format!("{:?}", w.code));
                 let _ = self
                     .repo
                     .put_aktuel_sync_state(&AktuelSyncState {
@@ -91,6 +96,17 @@ impl AktuelService {
                         last_fetched_at: now_iso.clone(),
                         expires_at: expires_iso.clone(),
                         item_count: owned.len(),
+                        last_error_code,
+                    })
+                    .await;
+            } else {
+                let _ = self
+                    .repo
+                    .put_aktuel_sync_state(&AktuelSyncState {
+                        source_adapter: source_id.to_string(),
+                        last_fetched_at: now_iso.clone(),
+                        expires_at: retry_expires_iso.clone(),
+                        item_count: 0,
                         last_error_code,
                     })
                     .await;
@@ -316,5 +332,118 @@ mod tests {
             &[deal],
         );
         assert!(unrelated.is_empty());
+    }
+
+    struct OkAktuelAdapter {
+        deal: AktuelDeal,
+    }
+
+    #[async_trait::async_trait]
+    impl AktuelSourceAdapter for OkAktuelAdapter {
+        fn source_id(&self) -> &'static str {
+            "ok_aktuel"
+        }
+
+        async fn fetch_weekly_deals(
+            &self,
+            _cancel: CancellationToken,
+        ) -> Result<crate::adapters::AktuelBatch, AppError> {
+            let mut batch = crate::adapters::AktuelBatch::default();
+            batch.deals.push(self.deal.clone());
+            Ok(batch)
+        }
+    }
+
+    struct ErrAktuelAdapter;
+
+    #[async_trait::async_trait]
+    impl AktuelSourceAdapter for ErrAktuelAdapter {
+        fn source_id(&self) -> &'static str {
+            "err_aktuel"
+        }
+
+        async fn fetch_weekly_deals(
+            &self,
+            _cancel: CancellationToken,
+        ) -> Result<crate::adapters::AktuelBatch, AppError> {
+            Err(AppError::new(
+                crate::error::ErrorCode::NetTimeout,
+                "aktuel zaman asimi",
+                true,
+            )
+            .with_source("err_aktuel"))
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_sets_short_retry_cooldown_only_for_failed_adapter() {
+        use crate::storage::sqlite::SqliteRepository;
+
+        let repo: Arc<dyn StorageRepository> =
+            Arc::new(SqliteRepository::open_in_memory().expect("in-memory db"));
+        let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+        let deal = AktuelDeal {
+            id: "ok:deal:1".to_string(),
+            chain: MarketChain::Bim,
+            source_adapter: "ok_aktuel".to_string(),
+            external_ref: "deal-1".to_string(),
+            title: "TEKSÜT KAŞAR 1000 G".to_string(),
+            brand: Some("TEKSÜT".to_string()),
+            canonical_name: fold_turkish_ascii("TEKSÜT KAŞAR 1000 G"),
+            unit_type: UnitType::Gram,
+            net_quantity: Some(1000.0),
+            pack_count: 1,
+            promo_price_try: 499.0,
+            unit_price_try: Some(499.0),
+            unit_price_basis: Some(UnitPriceBasis::Kg),
+            valid_from: today.clone(),
+            valid_until: Some(today),
+            date_label: "Cuma".to_string(),
+            badge_label: "Cuma BİM 499 ₺".to_string(),
+            image_url: None,
+            fetched_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        };
+
+        let adapters: Vec<Arc<dyn AktuelSourceAdapter>> = vec![
+            Arc::new(OkAktuelAdapter { deal }),
+            Arc::new(ErrAktuelAdapter),
+        ];
+        let service = AktuelService::new(Arc::clone(&repo), adapters);
+
+        let before = Utc::now();
+        let summary = service.refresh_if_needed(false).await.expect("refresh");
+        assert_eq!(summary.fetched_count, 1);
+        assert!(!summary.from_cache);
+        assert_eq!(summary.warnings.len(), 1);
+
+        let ok_state = repo
+            .get_aktuel_sync_state("ok_aktuel")
+            .await
+            .expect("ok state query")
+            .expect("ok state present");
+        let ok_exp = DateTime::parse_from_rfc3339(&ok_state.expires_at)
+            .expect("ok expires_at")
+            .with_timezone(&Utc);
+        assert!(
+            ok_exp >= before + Duration::hours(AKTUEL_CACHE_TTL_HOURS) - Duration::seconds(5),
+            "basarili adaptor 6 saat TTL almali"
+        );
+        assert_eq!(ok_state.item_count, 1);
+        assert!(ok_state.last_error_code.is_none());
+
+        let err_state = repo
+            .get_aktuel_sync_state("err_aktuel")
+            .await
+            .expect("err state query")
+            .expect("err state present");
+        let err_exp = DateTime::parse_from_rfc3339(&err_state.expires_at)
+            .expect("err expires_at")
+            .with_timezone(&Utc);
+        assert!(
+            err_exp <= before + Duration::minutes(AKTUEL_RETRY_COOLDOWN_MINS + 1),
+            "basarisiz adaptor 6 saat ileriye kilitlenmemeli"
+        );
+        assert_eq!(err_state.item_count, 0);
+        assert_eq!(err_state.last_error_code.as_deref(), Some("NetTimeout"));
     }
 }
