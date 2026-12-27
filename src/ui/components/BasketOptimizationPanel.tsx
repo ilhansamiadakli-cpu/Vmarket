@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { CHAIN_LABELS, formatPriceTry, formatUnitPrice } from "../../core";
 import type {
   BasketOptimizationResult,
@@ -129,24 +129,164 @@ export function BasketOptimizationPanel({
 }: BasketOptimizationPanelProps) {
   const [maxStores, setMaxStores] = useState(String(settings.maxStores));
   const [minSavings, setMinSavings] = useState(String(settings.minSavingsTry));
-  const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [expandedChain, setExpandedChain] = useState<string | null>(null);
 
+  const lastSavedRef = useRef({
+    maxStores: settings.maxStores,
+    minSavingsTry: settings.minSavingsTry,
+  });
+  const latestDraftRef = useRef({
+    maxStores: String(settings.maxStores),
+    minSavings: String(settings.minSavingsTry),
+  });
+  const onSaveRef = useRef(onSaveSettings);
+  const debounceTimerRef = useRef<number | null>(null);
+  const savedTimerRef = useRef<number | null>(null);
+  const saveSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  onSaveRef.current = onSaveSettings;
+
   useEffect(() => {
-    setMaxStores(String(settings.maxStores));
-    setMinSavings(String(settings.minSavingsTry));
+    lastSavedRef.current = {
+      maxStores: settings.maxStores,
+      minSavingsTry: settings.minSavingsTry,
+    };
+    const nextMax = String(settings.maxStores);
+    const nextMin = String(settings.minSavingsTry);
+    latestDraftRef.current = { maxStores: nextMax, minSavings: nextMin };
+    setMaxStores(nextMax);
+    setMinSavings(nextMin);
   }, [settings.maxStores, settings.minSavingsTry]);
 
-  const handleSave = async (e: React.FormEvent) => {
+  const persistSettings = useCallback(
+    async (
+      rawMax: string,
+      rawMin: string,
+      options?: { requireValidMin?: boolean },
+    ) => {
+      const parsedMax = Number.parseInt(rawMax, 10);
+      const nextMax = Number.isFinite(parsedMax)
+        ? Math.min(4, Math.max(1, parsedMax))
+        : lastSavedRef.current.maxStores;
+
+      const trimmedMin = rawMin.trim();
+      const parsedMin = Number.parseFloat(trimmedMin.replace(",", "."));
+      if (options?.requireValidMin && (trimmedMin === "" || !Number.isFinite(parsedMin))) {
+        return;
+      }
+      const nextMin = Number.isFinite(parsedMin)
+        ? Math.max(0, parsedMin)
+        : lastSavedRef.current.minSavingsTry;
+
+      if (
+        nextMax === lastSavedRef.current.maxStores &&
+        nextMin === lastSavedRef.current.minSavingsTry
+      ) {
+        return;
+      }
+
+      lastSavedRef.current = { maxStores: nextMax, minSavingsTry: nextMin };
+
+      if (savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = null;
+      }
+
+      const seq = ++saveSeqRef.current;
+      if (isMountedRef.current) {
+        setSaveStatus("saving");
+      }
+
+      try {
+        await onSaveRef.current({
+          maxStores: nextMax,
+          minSavingsTry: nextMin,
+        });
+        if (isMountedRef.current && seq === saveSeqRef.current) {
+          setSaveStatus("saved");
+          savedTimerRef.current = window.setTimeout(() => {
+            savedTimerRef.current = null;
+            if (isMountedRef.current) {
+              setSaveStatus("idle");
+            }
+          }, 2000);
+        }
+      } catch {
+        if (isMountedRef.current && seq === saveSeqRef.current) {
+          setSaveStatus("idle");
+        }
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = null;
+      }
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+        void persistSettings(
+          latestDraftRef.current.maxStores,
+          latestDraftRef.current.minSavings,
+          { requireValidMin: true },
+        );
+      }
+    };
+  }, [persistSettings]);
+
+  const handleMaxStoresChange = (nextMax: string) => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    setMaxStores(nextMax);
+    latestDraftRef.current = { ...latestDraftRef.current, maxStores: nextMax };
+    void persistSettings(nextMax, latestDraftRef.current.minSavings);
+  };
+
+  const handleMinSavingsChange = (nextMin: string) => {
+    setMinSavings(nextMin);
+    latestDraftRef.current = { ...latestDraftRef.current, minSavings: nextMin };
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      void persistSettings(latestDraftRef.current.maxStores, nextMin, {
+        requireValidMin: true,
+      });
+    }, 400);
+  };
+
+  const flushMinSavings = () => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const trimmed = latestDraftRef.current.minSavings.trim();
+    if (trimmed === "") {
+      const fallback = String(lastSavedRef.current.minSavingsTry);
+      setMinSavings(fallback);
+      latestDraftRef.current = { ...latestDraftRef.current, minSavings: fallback };
+      return;
+    }
+    void persistSettings(
+      latestDraftRef.current.maxStores,
+      latestDraftRef.current.minSavings,
+    );
+  };
+
+  const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const parsedMax = Number.parseInt(maxStores, 10);
-    const parsedMin = Number.parseFloat(minSavings.replace(",", "."));
-    setSaving(true);
-    await onSaveSettings({
-      maxStores: Number.isFinite(parsedMax) ? Math.min(4, Math.max(1, parsedMax)) : 2,
-      minSavingsTry: Number.isFinite(parsedMin) ? Math.max(0, parsedMin) : 50,
-    });
-    setSaving(false);
+    flushMinSavings();
   };
 
   if (!hasActiveProfile) {
@@ -433,15 +573,30 @@ export function BasketOptimizationPanel({
         </section>
       )}
 
-      <form className="opt-settings-card" onSubmit={(e) => void handleSave(e)}>
-        <h3 className="section-title">Optimizasyon eşikleri</h3>
+      <form className="opt-settings-card" onSubmit={handleFormSubmit}>
+        <div className="opt-settings-head">
+          <h3 className="section-title">Optimizasyon eşikleri</h3>
+          <span
+            className={`opt-save-status ${
+              saveStatus === "saved" ? "is-saved" : saveStatus === "saving" ? "is-saving" : ""
+            }`}
+            role="status"
+            aria-live="polite"
+          >
+            {saveStatus === "saving"
+              ? "Kaydediliyor..."
+              : saveStatus === "saved"
+                ? "Kaydedildi"
+                : ""}
+          </span>
+        </div>
         <div className="opt-settings-row">
           <label className="field-group">
             <span className="field-label">Maks. market</span>
             <select
               className="text-input"
               value={maxStores}
-              onChange={(e) => setMaxStores(e.target.value)}
+              onChange={(e) => handleMaxStoresChange(e.target.value)}
             >
               <option value="1">1 market</option>
               <option value="2">2 market</option>
@@ -457,16 +612,16 @@ export function BasketOptimizationPanel({
               step="5"
               className="text-input"
               value={minSavings}
-              onChange={(e) => setMinSavings(e.target.value)}
+              onChange={(e) => handleMinSavingsChange(e.target.value)}
+              onBlur={flushMinSavings}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  flushMinSavings();
+                }
+              }}
             />
           </label>
-          <button
-            type="submit"
-            className="btn-secondary"
-            disabled={saving}
-          >
-            {saving ? "Kaydediliyor" : "Uygula"}
-          </button>
         </div>
       </form>
     </div>
