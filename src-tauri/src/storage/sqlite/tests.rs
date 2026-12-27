@@ -609,3 +609,127 @@
         assert_eq!(loaded[2].offers[1].store_id, "a101-1");
         assert_eq!(loaded[2].offers[1].price_try, 210.0);
     }
+
+    #[tokio::test]
+    async fn migration_0007_basket_templates_crud_apply_and_cascade() {
+        let repo = SqliteRepository::open_in_memory().expect("in-memory db");
+        let now = now_rfc3339();
+
+        // Bos isim veya bos sepet hata vermeli
+        assert!(repo.save_basket_as_template("   ").await.is_err());
+        assert!(repo.save_basket_as_template("Haftalik Temel").await.is_err());
+
+        repo.upsert_products(&[
+            Product {
+                product_key: "p-sut".to_string(),
+                barcode: None,
+                title: "Sutas Sut 1 L".to_string(),
+                brand: Some("Sutas".to_string()),
+                canonical_name: "sutas sut 1 l".to_string(),
+                canonical_category: Some("Sut".to_string()),
+                unit_type: UnitType::Milliliter,
+                net_quantity: Some(1000.0),
+                pack_count: 1,
+                image_url: None,
+                source_adapter: "marketfiyati".to_string(),
+                first_seen_at: now.clone(),
+                updated_at: now.clone(),
+            },
+            Product {
+                product_key: "p-peynir".to_string(),
+                barcode: None,
+                title: "Teksut Kasar 700 g".to_string(),
+                brand: Some("Teksut".to_string()),
+                canonical_name: "teksut kasar 700 g".to_string(),
+                canonical_category: Some("Peynir".to_string()),
+                unit_type: UnitType::Gram,
+                net_quantity: Some(700.0),
+                pack_count: 1,
+                image_url: None,
+                source_adapter: "marketfiyati".to_string(),
+                first_seen_at: now.clone(),
+                updated_at: now.clone(),
+            },
+        ])
+        .await
+        .expect("products");
+
+        let b1 = repo
+            .add_basket_item("p-sut", 2, Some("Gunluk"))
+            .await
+            .expect("b1");
+        let b2 = repo
+            .add_basket_item("p-peynir", 1, None)
+            .await
+            .expect("b2");
+
+        let tpl = repo
+            .save_basket_as_template("Haftalik Temel")
+            .await
+            .expect("save template");
+        assert_eq!(tpl.name, "Haftalik Temel");
+        assert_eq!(tpl.items.len(), 2);
+        assert_eq!(tpl.items[0].product_key, "p-sut");
+        assert_eq!(tpl.items[0].quantity, 2);
+        assert_eq!(tpl.items[0].note.as_deref(), Some("Gunluk"));
+
+        let listed = repo.list_basket_templates().await.expect("list templates");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].items.len(), 2);
+
+        // Sepeti temizle ve sadece tek urunu uygula
+        repo.remove_basket_item(&b1.id).await.expect("rm b1");
+        repo.remove_basket_item(&b2.id).await.expect("rm b2");
+        assert!(repo.list_basket_items(None).await.expect("empty").is_empty());
+
+        let single_keys = vec!["p-peynir".to_string()];
+        let applied_one = repo
+            .apply_basket_template(&tpl.id, Some(&single_keys))
+            .await
+            .expect("apply single");
+        assert_eq!(applied_one, 1);
+        let after_single = repo.list_basket_items(None).await.expect("after single");
+        assert_eq!(after_single.len(), 1);
+        assert_eq!(after_single[0].product.product_key, "p-peynir");
+
+        // Tum sablonu uygula -> p-sut eklenir (2 adet), p-peynir adedi 1+1=2 olur
+        let applied_all = repo
+            .apply_basket_template(&tpl.id, None)
+            .await
+            .expect("apply all");
+        assert_eq!(applied_all, 2);
+        let after_all = repo.list_basket_items(None).await.expect("after all");
+        assert_eq!(after_all.len(), 2);
+        let peynir_row = after_all
+            .iter()
+            .find(|x| x.product.product_key == "p-peynir")
+            .expect("peynir");
+        assert_eq!(peynir_row.item.quantity, 2);
+
+        // Sablondan tek urun cikar
+        repo.remove_template_item(&tpl.id, "p-peynir")
+            .await
+            .expect("remove tpl item");
+        let after_rm_item = repo.list_basket_templates().await.expect("list after rm");
+        assert_eq!(after_rm_item[0].items.len(), 1);
+        assert_eq!(after_rm_item[0].items[0].product_key, "p-sut");
+
+        // Sablonu sil ve ON DELETE CASCADE ile alt kalemlerin de silindigini dogrula
+        repo.delete_basket_template(&tpl.id)
+            .await
+            .expect("delete tpl");
+        assert!(repo.list_basket_templates().await.expect("empty tpls").is_empty());
+
+        let remaining_children: i64 = repo
+            .run_blocking(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM basket_template_items",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(map_db_err)
+            })
+            .await
+            .expect("count children");
+        assert_eq!(remaining_children, 0);
+    }

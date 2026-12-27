@@ -5,6 +5,7 @@ import type {
   ActiveTab,
   BasketItemView,
   BasketOptimizationResult,
+  BasketTemplateView,
   LocationProfile,
   LocationProfileInput,
   OptimizerSettings,
@@ -34,6 +35,7 @@ export interface MarketRadarState {
   selectedHistory: PriceHistorySummary | null;
   historyLoading: boolean;
   basketItems: BasketItemView[];
+  templates: BasketTemplateView[];
   optimizerSettings: OptimizerSettings;
   optimization: BasketOptimizationResult | null;
   isOptimizing: boolean;
@@ -88,6 +90,7 @@ export function createInitialState(isWebPreview: boolean): MarketRadarState {
     selectedHistory: null,
     historyLoading: false,
     basketItems: [],
+    templates: [],
     optimizerSettings: {
       maxStores: 2,
       minSavingsTry: 50,
@@ -154,22 +157,30 @@ export class MarketRadarStore {
 
     this.emit({ isBootstrapping: true, errorBanner: null });
     try {
-      const [health, profiles, topQueries, basketItems, optimizerSettings, syncStatus] =
-        await Promise.all([
-          this.api.healthCheck(),
-          this.api.listLocationProfiles(),
-          this.api.getTopQueries(20),
-          this.api.listBasketItems().catch(() => [] as BasketItemView[]),
-          this.api.getOptimizerSettings().catch(
-            () =>
-              ({
-                maxStores: 2,
-                minSavingsTry: 50,
-                updatedAt: "",
-              }) satisfies OptimizerSettings,
-          ),
-          this.api.getSyncStatus().catch(() => null),
-        ]);
+      const [
+        health,
+        profiles,
+        topQueries,
+        basketItems,
+        templates,
+        optimizerSettings,
+        syncStatus,
+      ] = await Promise.all([
+        this.api.healthCheck(),
+        this.api.listLocationProfiles(),
+        this.api.getTopQueries(20),
+        this.api.listBasketItems().catch(() => [] as BasketItemView[]),
+        this.api.listBasketTemplates().catch(() => [] as BasketTemplateView[]),
+        this.api.getOptimizerSettings().catch(
+          () =>
+            ({
+              maxStores: 2,
+              minSavingsTry: 50,
+              updatedAt: "",
+            }) satisfies OptimizerSettings,
+        ),
+        this.api.getSyncStatus().catch(() => null),
+      ]);
       const activeProfile = profiles.find((p) => p.isActive) ?? profiles[0] ?? null;
       this.emit({
         health,
@@ -177,6 +188,7 @@ export class MarketRadarStore {
         activeProfile,
         topQueries,
         basketItems,
+        templates,
         optimizerSettings,
         syncStatus,
         isBootstrapping: false,
@@ -475,6 +487,68 @@ export class MarketRadarStore {
       await this.api.clearCheckedBasketItems();
       await this.refreshBasketAndOptimize();
       this.scheduleBackgroundSync();
+    } catch (err) {
+      this.emit({ errorBanner: toBanner(err) });
+    }
+  }
+
+  async saveBasketAsTemplate(name: string): Promise<BasketTemplateView | null> {
+    if (this.state.isWebPreview) {
+      return null;
+    }
+    try {
+      const saved = await this.api.saveBasketAsTemplate(name);
+      const templates = await this.api.listBasketTemplates();
+      this.emit({ templates, errorBanner: null });
+      return saved;
+    } catch (err) {
+      this.emit({ errorBanner: toBanner(err) });
+      return null;
+    }
+  }
+
+  async applyBasketTemplate(
+    templateId: string,
+    productKeys?: string[],
+  ): Promise<number> {
+    if (this.state.isWebPreview) {
+      return 0;
+    }
+    try {
+      const count = await this.api.applyBasketTemplate(templateId, productKeys);
+      await this.refreshBasketAndOptimize();
+      if (this.state.activeProfile && this.state.basketItems.length > 0) {
+        void this.refreshBasketPrices(false, 6);
+      }
+      this.scheduleBackgroundSync();
+      return count;
+    } catch (err) {
+      this.emit({ errorBanner: toBanner(err) });
+      return 0;
+    }
+  }
+
+  async removeTemplateItem(templateId: string, productKey: string): Promise<void> {
+    if (this.state.isWebPreview) {
+      return;
+    }
+    try {
+      await this.api.removeTemplateItem(templateId, productKey);
+      const templates = await this.api.listBasketTemplates();
+      this.emit({ templates, errorBanner: null });
+    } catch (err) {
+      this.emit({ errorBanner: toBanner(err) });
+    }
+  }
+
+  async deleteBasketTemplate(templateId: string): Promise<void> {
+    if (this.state.isWebPreview) {
+      return;
+    }
+    try {
+      await this.api.deleteBasketTemplate(templateId);
+      const templates = await this.api.listBasketTemplates();
+      this.emit({ templates, errorBanner: null });
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
     }

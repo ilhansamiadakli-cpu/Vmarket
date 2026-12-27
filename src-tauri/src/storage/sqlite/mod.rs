@@ -3,14 +3,15 @@ mod basket;
 mod catalog;
 mod locations;
 mod sync_store;
+mod templates;
 #[cfg(test)]
 mod tests;
 
 use crate::domain::models::{
-    AktuelDeal, AktuelSyncState, BasketItem, BasketItemView, DeltaWriteSummary, InteractionKind,
-    LocationProfile, MarketChain, OptimizerSettings, PriceHistoryPoint, PriceObservation, Product,
-    ProductWithOffers, SearchCacheEntry, Store, StoreOffer, SyncChangeSet, SyncStateRecord,
-    TopQueryItem, UnitPriceBasis, UnitType,
+    AktuelDeal, AktuelSyncState, BasketItem, BasketItemView, BasketTemplateView, DeltaWriteSummary,
+    InteractionKind, LocationProfile, MarketChain, OptimizerSettings, PriceHistoryPoint,
+    PriceObservation, Product, ProductWithOffers, SearchCacheEntry, Store, StoreOffer,
+    SyncChangeSet, SyncStateRecord, TopQueryItem, UnitPriceBasis, UnitType,
 };
 use crate::domain::normalizer::tokenize_for_fts;
 use crate::error::{AppError, ErrorCode};
@@ -30,6 +31,7 @@ pub(super) const SCHEMA_0003_SQL: &str = include_str!("../../../migrations/0003_
 const SCHEMA_0004_SQL: &str = include_str!("../../../migrations/0004_sync_metadata.sql");
 const SCHEMA_0005_SQL: &str = include_str!("../../../migrations/0005_sync_revision.sql");
 const SCHEMA_0006_SQL: &str = include_str!("../../../migrations/0006_query_indexes.sql");
+const SCHEMA_0007_SQL: &str = include_str!("../../../migrations/0007_basket_templates.sql");
 
 #[derive(Clone)]
 pub struct SqliteRepository {
@@ -82,6 +84,7 @@ impl SqliteRepository {
         Self::apply_migration(conn, 4, SCHEMA_0004_SQL)?;
         Self::apply_migration(conn, 5, SCHEMA_0005_SQL)?;
         Self::apply_migration(conn, 6, SCHEMA_0006_SQL)?;
+        Self::apply_migration(conn, 7, SCHEMA_0007_SQL)?;
 
         Ok(())
     }
@@ -490,6 +493,37 @@ impl StorageRepository for SqliteRepository {
 
     async fn clear_checked_basket_items(&self) -> Result<usize, AppError> {
         self.clear_checked_basket_items_impl().await
+    }
+
+    // Market Defteri Sablonlari
+    async fn list_basket_templates(&self) -> Result<Vec<BasketTemplateView>, AppError> {
+        self.list_basket_templates_impl().await
+    }
+
+    async fn save_basket_as_template(&self, name: &str) -> Result<BasketTemplateView, AppError> {
+        self.save_basket_as_template_impl(name).await
+    }
+
+    async fn apply_basket_template(
+        &self,
+        template_id: &str,
+        product_keys: Option<&[String]>,
+    ) -> Result<usize, AppError> {
+        self.apply_basket_template_impl(template_id, product_keys)
+            .await
+    }
+
+    async fn remove_template_item(
+        &self,
+        template_id: &str,
+        product_key: &str,
+    ) -> Result<(), AppError> {
+        self.remove_template_item_impl(template_id, product_key)
+            .await
+    }
+
+    async fn delete_basket_template(&self, template_id: &str) -> Result<(), AppError> {
+        self.delete_basket_template_impl(template_id).await
     }
 
     async fn get_optimizer_settings(&self) -> Result<OptimizerSettings, AppError> {

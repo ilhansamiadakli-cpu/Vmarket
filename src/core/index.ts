@@ -47,6 +47,8 @@ export type {
   BasketItemView,
   BasketOptimizationResult,
   BasketPlan,
+  BasketTemplateItemView,
+  BasketTemplateView,
   LocationPreset,
   LocationProfile,
   LocationProfileInput,

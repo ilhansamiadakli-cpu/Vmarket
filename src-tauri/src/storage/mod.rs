@@ -1,9 +1,10 @@
 pub mod sqlite;
 
 use crate::domain::models::{
-    AktuelDeal, AktuelSyncState, BasketItem, BasketItemView, DeltaWriteSummary, InteractionKind,
-    LocationProfile, OptimizerSettings, PriceHistoryPoint, PriceObservation, Product,
-    ProductWithOffers, SearchCacheEntry, Store, SyncChangeSet, SyncStateRecord, TopQueryItem,
+    AktuelDeal, AktuelSyncState, BasketItem, BasketItemView, BasketTemplateView, DeltaWriteSummary,
+    InteractionKind, LocationProfile, OptimizerSettings, PriceHistoryPoint, PriceObservation,
+    Product, ProductWithOffers, SearchCacheEntry, Store, SyncChangeSet, SyncStateRecord,
+    TopQueryItem,
 };
 use crate::error::AppError;
 use async_trait::async_trait;
@@ -92,6 +93,21 @@ pub trait StorageRepository: Send + Sync {
     ) -> Result<BasketItem, AppError>;
     async fn remove_basket_item(&self, item_id: &str) -> Result<(), AppError>;
     async fn clear_checked_basket_items(&self) -> Result<usize, AppError>;
+
+    // Market Defteri Sablonlari
+    async fn list_basket_templates(&self) -> Result<Vec<BasketTemplateView>, AppError>;
+    async fn save_basket_as_template(&self, name: &str) -> Result<BasketTemplateView, AppError>;
+    async fn apply_basket_template(
+        &self,
+        template_id: &str,
+        product_keys: Option<&[String]>,
+    ) -> Result<usize, AppError>;
+    async fn remove_template_item(
+        &self,
+        template_id: &str,
+        product_key: &str,
+    ) -> Result<(), AppError>;
+    async fn delete_basket_template(&self, template_id: &str) -> Result<(), AppError>;
 
     // Optimizasyon Ayarlari ve Muadil Aday Havuzu
     async fn get_optimizer_settings(&self) -> Result<OptimizerSettings, AppError>;

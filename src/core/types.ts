@@ -104,6 +104,26 @@ export interface BasketItemView {
   aktuelBadges: AktuelBadge[];
 }
 
+export interface BasketTemplateItemView {
+  id: string;
+  templateId: string;
+  productKey: string;
+  title: string;
+  brand: string | null;
+  quantity: number;
+  note: string | null;
+  sortOrder: number;
+}
+
+export interface BasketTemplateView {
+  id: string;
+  name: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+  items: BasketTemplateItemView[];
+}
+
 export interface OptimizerSettings {
   maxStores: number;
   minSavingsTry: number;

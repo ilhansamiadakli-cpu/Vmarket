@@ -237,6 +237,30 @@ pub struct BasketItemView {
     pub aktuel_badges: Vec<AktuelBadge>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BasketTemplateItemView {
+    pub id: String,
+    pub template_id: String,
+    pub product_key: String,
+    pub title: String,
+    pub brand: Option<String>,
+    pub quantity: u32,
+    pub note: Option<String>,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BasketTemplateView {
+    pub id: String,
+    pub name: String,
+    pub sort_order: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub items: Vec<BasketTemplateItemView>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct OptimizerSettings {

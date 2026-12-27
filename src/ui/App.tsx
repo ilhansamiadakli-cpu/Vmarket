@@ -8,6 +8,7 @@ import {
 } from "../core";
 import type { MarketRadarState } from "../core";
 import { BasketOptimizationPanel } from "./components/BasketOptimizationPanel";
+import { BasketTemplatesBar } from "./components/BasketTemplatesBar";
 import { BasketView } from "./components/BasketView";
 import {
   IconBasket,
@@ -424,6 +425,18 @@ export function App() {
 
           <section className="left-pane basket-left-pane" aria-label="Alışveriş listesi">
             <div className="left-content">
+              <BasketTemplatesBar
+                templates={state.templates}
+                hasBasketItems={state.basketItems.length > 0}
+                onSaveTemplate={(name) => store.saveBasketAsTemplate(name)}
+                onApplyTemplate={(templateId, productKeys) =>
+                  store.applyBasketTemplate(templateId, productKeys)
+                }
+                onRemoveTemplateItem={(templateId, productKey) =>
+                  store.removeTemplateItem(templateId, productKey)
+                }
+                onDeleteTemplate={(templateId) => store.deleteBasketTemplate(templateId)}
+              />
               <BasketView
                 items={state.basketItems}
                 isRefreshing={state.isRefreshingBasket}

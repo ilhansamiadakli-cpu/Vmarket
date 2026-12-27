@@ -10,10 +10,10 @@ use adapters::{AktuelSourceAdapter, MarketSourceAdapter};
 use chrono::{SecondsFormat, Utc};
 use domain::history::analyze_price_history;
 use domain::models::{
-    AktuelRefreshSummary, BasketItem, BasketItemView, BasketOptimizationResult, InteractionKind,
-    LocationProfile, LocationProfileInput, OptimizerSettings, OptimizerSettingsInput,
-    PriceHistorySummary, SearchResponse, SyncConfigInput, SyncReport, SyncStatus, TopQueryItem,
-    UpdateBasketItemInput,
+    AktuelRefreshSummary, BasketItem, BasketItemView, BasketOptimizationResult, BasketTemplateView,
+    InteractionKind, LocationProfile, LocationProfileInput, OptimizerSettings,
+    OptimizerSettingsInput, PriceHistorySummary, SearchResponse, SyncConfigInput, SyncReport,
+    SyncStatus, TopQueryItem, UpdateBasketItemInput,
 };
 use domain::normalizer::fold_turkish_ascii;
 use error::{AppError, ErrorCode};
@@ -235,6 +235,53 @@ async fn clear_checked_basket_items(state: State<'_, AppState>) -> Result<usize,
 }
 
 #[tauri::command]
+async fn list_basket_templates(
+    state: State<'_, AppState>,
+) -> Result<Vec<BasketTemplateView>, AppError> {
+    state.basket.list_templates().await
+}
+
+#[tauri::command]
+async fn save_basket_as_template(
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<BasketTemplateView, AppError> {
+    state.basket.save_as_template(&name).await
+}
+
+#[tauri::command]
+async fn apply_basket_template(
+    template_id: String,
+    product_keys: Option<Vec<String>>,
+    state: State<'_, AppState>,
+) -> Result<usize, AppError> {
+    state
+        .basket
+        .apply_template(&template_id, product_keys.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn remove_template_item(
+    template_id: String,
+    product_key: String,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    state
+        .basket
+        .remove_template_item(&template_id, &product_key)
+        .await
+}
+
+#[tauri::command]
+async fn delete_basket_template(
+    template_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    state.basket.delete_template(&template_id).await
+}
+
+#[tauri::command]
 async fn get_optimizer_settings(state: State<'_, AppState>) -> Result<OptimizerSettings, AppError> {
     state.basket.get_settings().await
 }
@@ -350,6 +397,11 @@ pub fn run() {
             update_basket_item,
             remove_basket_item,
             clear_checked_basket_items,
+            list_basket_templates,
+            save_basket_as_template,
+            apply_basket_template,
+            remove_template_item,
+            delete_basket_template,
             get_optimizer_settings,
             save_optimizer_settings,
             optimize_basket,

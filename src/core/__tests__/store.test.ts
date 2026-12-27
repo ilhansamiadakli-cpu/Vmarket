@@ -5,6 +5,7 @@ import type {
   BasketItem,
   BasketItemView,
   BasketOptimizationResult,
+  BasketTemplateView,
   LocationProfile,
   OptimizerSettings,
   ProductWithOffers,
@@ -117,6 +118,20 @@ function makeApi(overrides?: Partial<MarketRadarApi>): MarketRadarApi {
     ),
     removeBasketItem: vi.fn(async () => undefined),
     clearCheckedBasketItems: vi.fn(async () => 0),
+    listBasketTemplates: vi.fn(async (): Promise<BasketTemplateView[]> => []),
+    saveBasketAsTemplate: vi.fn(
+      async (name: string): Promise<BasketTemplateView> => ({
+        id: "tpl-1",
+        name,
+        sortOrder: 0,
+        createdAt: "2026-12-27T00:00:00Z",
+        updatedAt: "2026-12-27T00:00:00Z",
+        items: [],
+      }),
+    ),
+    applyBasketTemplate: vi.fn(async () => 0),
+    removeTemplateItem: vi.fn(async () => undefined),
+    deleteBasketTemplate: vi.fn(async () => undefined),
     getOptimizerSettings: vi.fn(
       async (): Promise<OptimizerSettings> => ({
         maxStores: 2,
@@ -407,5 +422,67 @@ describe("MarketRadarStore", () => {
     expect(store.getState().errorBanner).toBeNull();
     expect(store.getState().basketItems).toHaveLength(1);
     expect(store.getState().isRefreshingBasket).toBe(false);
+  });
+
+  it("saves basket as template and applies template with silent refresh", async () => {
+    const sampleTpl: BasketTemplateView = {
+      id: "tpl-haftalik",
+      name: "Haftalık Temel",
+      sortOrder: 0,
+      createdAt: "2026-12-27T00:00:00Z",
+      updatedAt: "2026-12-27T00:00:00Z",
+      items: [
+        {
+          id: "ti-1",
+          templateId: "tpl-haftalik",
+          productKey: sampleProduct.product.productKey,
+          title: sampleProduct.product.title,
+          brand: "Teksüt",
+          quantity: 1,
+          note: null,
+          sortOrder: 0,
+        },
+      ],
+    };
+    const basketView: BasketItemView = {
+      item: {
+        id: "b-1",
+        productKey: sampleProduct.product.productKey,
+        quantity: 1,
+        note: null,
+        isChecked: false,
+        sortOrder: 0,
+        createdAt: "2026-12-27T00:00:00Z",
+        updatedAt: "2026-12-27T00:00:00Z",
+      },
+      product: sampleProduct.product,
+      offers: sampleProduct.offers,
+      aktuelBadges: [],
+    };
+    const listBasketTemplates = vi
+      .fn<MarketRadarApi["listBasketTemplates"]>()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([sampleTpl]);
+    const api = makeApi({
+      listBasketTemplates,
+      saveBasketAsTemplate: vi.fn(async () => sampleTpl),
+      applyBasketTemplate: vi.fn(async () => 1),
+      listBasketItems: vi.fn(async () => [basketView]),
+    });
+    const store = new MarketRadarStore(api, { debounceMs: 5 });
+
+    await store.bootstrap();
+    const saved = await store.saveBasketAsTemplate("Haftalık Temel");
+    expect(saved?.id).toBe("tpl-haftalik");
+    expect(store.getState().templates).toHaveLength(1);
+
+    const applied = await store.applyBasketTemplate("tpl-haftalik");
+    expect(applied).toBe(1);
+    expect(api.applyBasketTemplate).toHaveBeenCalledWith("tpl-haftalik", undefined);
+    expect(api.optimizeBasket).toHaveBeenCalled();
+    expect(api.refreshBasketPrices).toHaveBeenCalledWith({
+      force: false,
+      maxAgeHours: 6,
+    });
   });
 });

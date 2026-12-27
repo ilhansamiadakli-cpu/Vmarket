@@ -1,6 +1,6 @@
 use crate::domain::models::{
-    BasketItem, BasketItemView, BasketOptimizationResult, MarketChain, OptimizerSettings,
-    OptimizerSettingsInput, UpdateBasketItemInput,
+    BasketItem, BasketItemView, BasketOptimizationResult, BasketTemplateView, MarketChain,
+    OptimizerSettings, OptimizerSettingsInput, UpdateBasketItemInput,
 };
 use crate::domain::optimizer::optimize_basket_pure;
 use crate::error::{AppError, ErrorCode};
@@ -82,6 +82,38 @@ impl BasketService {
 
     pub async fn clear_checked(&self) -> Result<usize, AppError> {
         self.repo.clear_checked_basket_items().await
+    }
+
+    pub async fn list_templates(&self) -> Result<Vec<BasketTemplateView>, AppError> {
+        self.repo.list_basket_templates().await
+    }
+
+    pub async fn save_as_template(&self, name: &str) -> Result<BasketTemplateView, AppError> {
+        self.repo.save_basket_as_template(name).await
+    }
+
+    pub async fn apply_template(
+        &self,
+        template_id: &str,
+        product_keys: Option<&[String]>,
+    ) -> Result<usize, AppError> {
+        self.repo
+            .apply_basket_template(template_id, product_keys)
+            .await
+    }
+
+    pub async fn remove_template_item(
+        &self,
+        template_id: &str,
+        product_key: &str,
+    ) -> Result<(), AppError> {
+        self.repo
+            .remove_template_item(template_id, product_key)
+            .await
+    }
+
+    pub async fn delete_template(&self, template_id: &str) -> Result<(), AppError> {
+        self.repo.delete_basket_template(template_id).await
     }
 
     pub async fn get_settings(&self) -> Result<OptimizerSettings, AppError> {

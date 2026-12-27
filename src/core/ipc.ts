@@ -4,6 +4,7 @@ import type {
   BasketItem,
   BasketItemView,
   BasketOptimizationResult,
+  BasketTemplateView,
   LocationProfile,
   LocationProfileInput,
   OptimizerSettings,
@@ -45,6 +46,11 @@ export interface MarketRadarApi {
   updateBasketItem: (input: UpdateBasketItemInput) => Promise<BasketItem>;
   removeBasketItem: (itemId: string) => Promise<void>;
   clearCheckedBasketItems: () => Promise<number>;
+  listBasketTemplates: () => Promise<BasketTemplateView[]>;
+  saveBasketAsTemplate: (name: string) => Promise<BasketTemplateView>;
+  applyBasketTemplate: (templateId: string, productKeys?: string[]) => Promise<number>;
+  removeTemplateItem: (templateId: string, productKey: string) => Promise<void>;
+  deleteBasketTemplate: (templateId: string) => Promise<void>;
   getOptimizerSettings: () => Promise<OptimizerSettings>;
   saveOptimizerSettings: (input: OptimizerSettingsInput) => Promise<OptimizerSettings>;
   optimizeBasket: () => Promise<BasketOptimizationResult>;
@@ -92,6 +98,18 @@ export const tauriApi: MarketRadarApi = {
   removeBasketItem: (itemId) =>
     invoke<void>("remove_basket_item", { itemId }),
   clearCheckedBasketItems: () => invoke<number>("clear_checked_basket_items"),
+  listBasketTemplates: () => invoke<BasketTemplateView[]>("list_basket_templates"),
+  saveBasketAsTemplate: (name) =>
+    invoke<BasketTemplateView>("save_basket_as_template", { name }),
+  applyBasketTemplate: (templateId, productKeys) =>
+    invoke<number>("apply_basket_template", {
+      templateId,
+      productKeys: productKeys ?? null,
+    }),
+  removeTemplateItem: (templateId, productKey) =>
+    invoke<void>("remove_template_item", { templateId, productKey }),
+  deleteBasketTemplate: (templateId) =>
+    invoke<void>("delete_basket_template", { templateId }),
   getOptimizerSettings: () => invoke<OptimizerSettings>("get_optimizer_settings"),
   saveOptimizerSettings: (input) =>
     invoke<OptimizerSettings>("save_optimizer_settings", { input }),
