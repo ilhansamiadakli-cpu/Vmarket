@@ -357,6 +357,7 @@ export function App() {
                     hasSearched={hasSearched}
                     onSelect={handleSelectProduct}
                     onAddToBasket={(key) => void store.addToBasket(key, 1)}
+                    onDecrementBasket={(key) => void store.decrementBasketProduct(key)}
                   />
                 </>
               ) : (

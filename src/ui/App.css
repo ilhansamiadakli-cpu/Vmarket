@@ -80,6 +80,7 @@
 /* Etkilesimli Temel Kontroller (8-state) */
 .btn-primary,
 .btn-secondary,
+.btn-danger,
 .icon-button,
 .location-trigger {
   display: inline-flex;
@@ -120,6 +121,22 @@
   border-color: var(--border-strong);
 }
 
+.btn-danger {
+  background: var(--status-error);
+  color: var(--accent-contrast);
+  border: 1px solid transparent;
+}
+
+.btn-danger:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.clear-confirm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 .btn-compact {
   min-height: 30px;
   padding: 0 10px;
@@ -146,6 +163,7 @@
 
 .btn-primary:focus-visible,
 .btn-secondary:focus-visible,
+.btn-danger:focus-visible,
 .icon-button:focus-visible,
 .location-trigger:focus-visible,
 .quick-tile:focus-visible,
@@ -160,6 +178,7 @@
 
 .btn-primary:active:not(:disabled),
 .btn-secondary:active:not(:disabled),
+.btn-danger:active:not(:disabled),
 .icon-button:active:not(:disabled),
 .location-trigger:active:not(:disabled),
 .quick-tile:active,
@@ -641,6 +660,54 @@ button:disabled {
 
 .add-basket-btn:active {
   transform: scale(0.96);
+}
+
+.card-qty-stepper {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-primary);
+  background: var(--accent-soft);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.card-stepper-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 30px;
+  border: 0;
+  background: transparent;
+  color: var(--accent-primary);
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 120ms ease-out, transform 60ms ease-out;
+}
+
+.card-stepper-btn:hover:not(:disabled) {
+  background: var(--accent-primary);
+  color: var(--accent-contrast);
+}
+
+.card-stepper-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.card-stepper-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.card-stepper-val {
+  min-width: 22px;
+  padding: 0 4px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent-primary);
+  font-variant-numeric: tabular-nums;
 }
 
 .product-thumb,
@@ -1792,12 +1859,18 @@ button:disabled {
 
   .btn-primary,
   .btn-secondary,
+  .btn-danger,
   .icon-button,
   .location-trigger,
   .quick-tile,
   .add-basket-btn,
   .sort-pill {
     min-height: 44px;
+  }
+
+  .card-stepper-btn {
+    width: 34px;
+    height: 44px;
   }
 
   .sort-pill {

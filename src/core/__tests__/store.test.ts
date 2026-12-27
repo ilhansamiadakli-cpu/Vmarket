@@ -318,4 +318,51 @@ describe("MarketRadarStore", () => {
     expect(state.errorBanner).toBeNull();
     expect(state.syncNotice).toBe("Senkronizasyon ertelendi");
   });
+
+  it("refreshes search and basket optimization when deleteProfile changes active profile", async () => {
+    const secondProfile: LocationProfile = {
+      ...sampleProfile,
+      id: "loc-andirin",
+      label: "Kahramanmaraş / Andırın",
+      isActive: true,
+    };
+    const listLocationProfiles = vi
+      .fn<MarketRadarApi["listLocationProfiles"]>()
+      .mockResolvedValueOnce([sampleProfile, { ...secondProfile, isActive: false }])
+      .mockResolvedValueOnce([secondProfile]);
+    const basketView: BasketItemView = {
+      item: {
+        id: "b-1",
+        productKey: sampleProduct.product.productKey,
+        quantity: 2,
+        note: null,
+        isChecked: false,
+        sortOrder: 0,
+        createdAt: "2026-12-26T19:00:00Z",
+        updatedAt: "2026-12-26T19:00:00Z",
+      },
+      product: sampleProduct.product,
+      offers: sampleProduct.offers,
+      aktuelBadges: [],
+    };
+    const api = makeApi({
+      listLocationProfiles,
+      listBasketItems: vi.fn(async () => [basketView]),
+    });
+    const store = new MarketRadarStore(api, { debounceMs: 5 });
+
+    await store.bootstrap();
+    await store.searchNow("kaşar");
+    const searchesBefore = vi.mocked(api.searchProducts).mock.calls.length;
+    const optBefore = vi.mocked(api.optimizeBasket).mock.calls.length;
+
+    await store.deleteProfile("loc-of");
+
+    expect(store.getState().activeProfile?.id).toBe("loc-andirin");
+    expect(vi.mocked(api.searchProducts).mock.calls.length).toBe(searchesBefore + 1);
+    expect(vi.mocked(api.optimizeBasket).mock.calls.length).toBe(optBefore + 1);
+
+    await store.decrementBasketProduct(sampleProduct.product.productKey);
+    expect(api.updateBasketItem).toHaveBeenCalledWith({ itemId: "b-1", quantity: 1 });
+  });
 });

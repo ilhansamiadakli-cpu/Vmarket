@@ -1,6 +1,6 @@
 import { CHAIN_LABELS, formatPriceTry, formatUnitPrice } from "../../core";
 import type { ProductWithOffers } from "../../core";
-import { IconCheck, IconPlus } from "./Icons";
+import { IconMinus, IconPlus } from "./Icons";
 
 interface ProductListProps {
   products: ProductWithOffers[];
@@ -10,6 +10,7 @@ interface ProductListProps {
   hasSearched: boolean;
   onSelect: (productKey: string) => void;
   onAddToBasket: (productKey: string) => void;
+  onDecrementBasket: (productKey: string) => void;
 }
 
 export function ProductList({
@@ -20,6 +21,7 @@ export function ProductList({
   hasSearched,
   onSelect,
   onAddToBasket,
+  onDecrementBasket,
 }: ProductListProps) {
   if (isLoading && products.length === 0) {
     return (
@@ -121,28 +123,46 @@ export function ProductList({
                 </div>
               </button>
 
-              <button
-                type="button"
-                className={`add-basket-btn ${inBasketQty > 0 ? "is-added" : ""}`}
-                aria-label={
-                  inBasketQty > 0
-                    ? `${product.title} sepette (${inBasketQty}), bir adet daha ekle`
-                    : `${product.title} listeye ekle`
-                }
-                onClick={() => onAddToBasket(product.productKey)}
-              >
-                {inBasketQty > 0 ? (
-                  <>
-                    <IconCheck size={12} />
-                    <span>{inBasketQty}</span>
-                  </>
-                ) : (
-                  <>
+              {inBasketQty > 0 ? (
+                <div
+                  className="card-qty-stepper"
+                  role="group"
+                  aria-label={`${product.title} sepet adedi`}
+                >
+                  <button
+                    type="button"
+                    className="card-stepper-btn"
+                    aria-label={
+                      inBasketQty <= 1
+                        ? `${product.title} sepetten çıkar`
+                        : `${product.title} adedini azalt`
+                    }
+                    onClick={() => onDecrementBasket(product.productKey)}
+                  >
+                    <IconMinus size={12} />
+                  </button>
+                  <span className="card-stepper-val">{inBasketQty}</span>
+                  <button
+                    type="button"
+                    className="card-stepper-btn"
+                    aria-label={`${product.title} bir adet daha ekle`}
+                    disabled={inBasketQty >= 99}
+                    onClick={() => onAddToBasket(product.productKey)}
+                  >
                     <IconPlus size={12} />
-                    <span>Ekle</span>
-                  </>
-                )}
-              </button>
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="add-basket-btn"
+                  aria-label={`${product.title} listeye ekle`}
+                  onClick={() => onAddToBasket(product.productKey)}
+                >
+                  <IconPlus size={12} />
+                  <span>Ekle</span>
+                </button>
+              )}
             </div>
           </li>
         );

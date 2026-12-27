@@ -252,11 +252,19 @@ export class MarketRadarStore {
     if (this.state.isWebPreview) {
       return;
     }
+    const prevActiveId = this.state.activeProfile?.id ?? null;
     try {
       await this.api.deleteLocationProfile(profileId);
       const profiles = await this.api.listLocationProfiles();
       const activeProfile = profiles.find((p) => p.isActive) ?? profiles[0] ?? null;
+      const activeChanged = prevActiveId !== (activeProfile?.id ?? null);
       this.emit({ profiles, activeProfile, errorBanner: null });
+      if (activeChanged) {
+        if (activeProfile && this.state.query.trim().length >= 2) {
+          await this.executeSearch(this.state.query, false);
+        }
+        await this.refreshBasketAndOptimize();
+      }
       this.scheduleBackgroundSync();
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
@@ -400,6 +408,24 @@ export class MarketRadarStore {
       this.scheduleBackgroundSync();
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
+    }
+  }
+
+  async decrementBasketProduct(productKey: string): Promise<void> {
+    if (this.state.isWebPreview) {
+      return;
+    }
+    const entry = this.state.basketItems.find((b) => b.product.productKey === productKey);
+    if (!entry) {
+      return;
+    }
+    if (entry.item.quantity <= 1) {
+      await this.removeBasketItem(entry.item.id);
+    } else {
+      await this.updateBasketItem({
+        itemId: entry.item.id,
+        quantity: entry.item.quantity - 1,
+      });
     }
   }
 

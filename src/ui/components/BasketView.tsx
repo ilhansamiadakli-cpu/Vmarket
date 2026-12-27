@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CHAIN_LABELS, formatPriceTry, formatUnitPrice } from "../../core";
 import type { BasketItemView, UpdateBasketItemInput } from "../../core";
 import { IconCheck, IconMinus, IconPlus, IconRefresh, IconTrash } from "./Icons";
@@ -24,8 +24,23 @@ export function BasketView({
 }: BasketViewProps) {
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
+  const [confirmClearChecked, setConfirmClearChecked] = useState(false);
 
   const checkedCount = items.filter((entry) => entry.item.isChecked).length;
+
+  useEffect(() => {
+    if (!confirmClearChecked) {
+      return;
+    }
+    if (checkedCount === 0) {
+      setConfirmClearChecked(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setConfirmClearChecked(false);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmClearChecked, checkedCount]);
 
   const startEditNote = (entry: BasketItemView) => {
     setEditingNoteId(entry.item.id);
@@ -74,15 +89,36 @@ export function BasketView({
             <IconRefresh size={13} />
             <span>{isRefreshing ? "Güncelleniyor" : "Fiyatları güncelle"}</span>
           </button>
-          {checkedCount > 0 && (
-            <button
-              type="button"
-              className="btn-secondary btn-compact"
-              onClick={() => void onClearChecked()}
-            >
-              Alınanları temizle
-            </button>
-          )}
+          {checkedCount > 0 &&
+            (confirmClearChecked ? (
+              <div className="clear-confirm-group" role="group" aria-label="Alınanları temizleme onayı">
+                <button
+                  type="button"
+                  className="btn-danger btn-compact"
+                  onClick={() => {
+                    setConfirmClearChecked(false);
+                    void onClearChecked();
+                  }}
+                >
+                  Emin misin? Sil
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-compact"
+                  onClick={() => setConfirmClearChecked(false)}
+                >
+                  Vazgeç
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="btn-secondary btn-compact"
+                onClick={() => setConfirmClearChecked(true)}
+              >
+                Alınanları temizle
+              </button>
+            ))}
         </div>
       </div>
 
