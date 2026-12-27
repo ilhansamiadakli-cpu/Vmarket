@@ -9,7 +9,7 @@ Bu belge, Vmarket'in güncel katman sınırlarını, ana veri akışlarını, mo
 ```mermaid
 flowchart TB
     subgraph Frontend ["Frontend (WebView)"]
-        UI["src/ui/ (Saf Sunum + tokens.css)"]
+        UI["src/ui/ (Arama, Market Defteri, AktuelView + tokens.css)"]
         Core["src/core/ (Headless Store, IPC, Sıralama, tr-locations.json, share.ts)"]
     end
 
@@ -19,7 +19,7 @@ flowchart TB
     subgraph RustCore ["src-tauri/src/ (Paylaşımlı lib.rs Çekirdeği)"]
         Services["services/ (Search, Basket, Aktuel, Sync, Backup)"]
         Domain["domain/ (normalizer, optimizer, history, models)"]
-        Adapters["adapters/ (MarketSourceAdapter, AktuelSourceAdapter)"]
+        Adapters["adapters/ (marketfiyati, bim_aktuel, migros_aktuel, sok_aktuel)"]
         Storage["storage/ (StorageRepository Trait)"]
         SQLite["storage/sqlite/ (rusqlite bundled, WAL + FTS5)"]
     end
@@ -29,13 +29,13 @@ flowchart TB
     Services --> Adapters
     Services --> Storage
     Storage --> SQLite
-    Adapters -. "HTTPS (3 sn bağlantı / 6 sn timeout)" .-> MarketAPIs["marketfiyati.org.tr & BİM Aktüel"]
+    Adapters -. "HTTPS (3 sn bağlantı / 6 sn timeout)" .-> MarketAPIs["marketfiyati.org.tr, BİM, Migros & ŞOK Aktüel"]
     Services -. "Opsiyonel HTTPS /v2/pipeline" .-> Turso["Turso (libSQL)"]
 ```
 
 ### Değişmez Sınır Kuralları
 - **`src/core/`:** Yalnızca Tauri `invoke` çağrıları, TypeScript tipleri, debounce + iptal yönetimli `MarketRadarStore`, birim fiyat sıralaması, hata çevirileri, çevrimdışı 81 il / 973 ilçe konum veri seti (`tr-locations.json`) ve sepet paylaşım biçimlendiricisini (`share.ts`) barındırır. **CSS veya UI bileşeni içeremez.**
-- **`src/ui/`:** Yalnızca `src/core/` verisini ve aksiyonlarını tüketen değiştirilebilir sunum bileşenleri ile `tokens.css` (Koyu/Açık tema) dosyasını barındırır. **Sepet optimizasyonu, birim fiyat hesabı, `Muadil` seçimi veya fiyat geçmişi matematiği içermez.**
+- **`src/ui/`:** Yalnızca `src/core/` verisini ve aksiyonlarını tüketen değiştirilebilir sunum bileşenleri (`Arama`, `Market Defteri` ve 3. `Aktüel` sekmesi olan `AktuelView.tsx`) ile `tokens.css` (Koyu/Açık tema) dosyasını barındırır. **Sepet optimizasyonu, birim fiyat hesabı, `Muadil` seçimi veya fiyat geçmişi matematiği içermez.**
 - **`src-tauri/src/domain/`:** Ağ ve veritabanından tamamen izole, saf ve deterministik iş mantığı (`normalizer.rs`, `optimizer.rs`, `history.rs`, `models.rs`).
 - **`src-tauri/src/adapters/`:** Her market/aktüel kaynağı `MarketSourceAdapter` veya `AktuelSourceAdapter` trait'ini uygular; tek kaynağın çökmesi veya yavaşlaması diğer kaynakları iptal etmez (kısmi başarı). Tüm dış HTTP istekleri `connect_timeout = 3 sn`, `timeout = 6 sn` ve `CancellationToken` ile korunur; JSON/HTML parse işlemlerinde `unwrap()` / `expect()` / `panic!()` kullanılmaz.
 - **`src-tauri/src/storage/`:** Tüm veri erişimi `StorageRepository` trait'i arkasındadır; iş mantığı doğrudan `rusqlite` sürücüsüne bağımlı değildir.
@@ -68,10 +68,18 @@ flowchart TB
 - `price_history` tablosu **append-only delta** mantığıyla çalışır: `(product_key, store_id)` için en son kayıtlı fiyat yeni fiyatla aynıysa (`|Δ| < 0.005`) yeni satır eklenmez, yalnızca `last_seen_at` güncellenir. Fiyat değiştiğinde yeni ULID kimlikli satır eklenir.
 - `domain/history.rs` son 30 gün içindeki `min_30d`, `avg_30d`, `max_30d`, değişim yüzdesi ve sahte indirim (`is_fake_discount`) analizini üretir.
 
-### 2.4. BİM Haftalık Aktüel Adaptörü
-- `src-tauri/src/adapters/bim_aktuel.rs` yalnızca haftalık aktüel sayfalarını (6 saat TTL, `aktuel_sync_state`) tarar.
-- Türkçe virgül/kuruş ayrımı `parse_bim_price_parts` ile yapılır (`289,00` asla `28900` olmaz); `.product.justImage` afiş kartları elenir ve bozuk tekil kartlar `ADAPTER_SCHEMA_DRIFT` uyarısıyla atlanır.
-- `services/aktuel.rs`, eşleşen ürünlerin altına tek satırlık sade rozet ekler (ör. `Cuma BİM 289 ₺`). Sistem veya push bildirimi gönderilmez.
+### 2.4. Çoklu Haftalık Aktüel Adaptörleri (BİM · Migros · ŞOK) ve Seçenek A Eşleştirme
+- **Ortak yardımcılar (`src-tauri/src/adapters/mod.rs`):** Türkçe binlik/kuruş fiyat ayrıştırıcısı (`parse_tr_price_parts`), rozet fiyat biçimlendiricisi (`format_tr_badge_price`) ve Türkçe ay çözümleyicileri (`tr_month_number`, `tr_month_short`) tüm aktüel adaptörleri arasında paylaşılır (`1.299,00` asla `129900` olmaz).
+- **Aktif adaptörler (kısmi başarı + kaynak bazlı TTL):**
+  - `bim_aktuel.rs` (HTML): BİM haftalık aktüel tarih sekmelerini tarar; `.product.justImage` afiş kartlarını eler.
+  - `migros_aktuel.rs` (REST JSON): `indirimli-urunler-dt-0` ilk 2 sayfasını (`?sayfa=1..2`) kısmi başarıyla çeker; `IN_SALE` filtresi, kuruş → TL dönüşümü (`/ 100.0`), `validityPeriod` tarih aralığı ve `MIGROSKOP` / `crmDiscountTags` rozetlerini üretir.
+  - `sok_aktuel.rs` (SSR HTML): `indirimli-urunler-cms-pl1` sayfasını CSS module hash'inden bağımsız seçicilerle (`[class*="PLPProductListing_PLPCardParent"]`, `[data-testid="discountedPrice"]` → `[data-testid="price"]`) ayrıştırır.
+  - **A101 WAF notu:** `a101.com.tr` aktüel uç noktaları Cloudflare Managed Challenge (`HTTP 403`) arkasında olduğu için saf HTTP aktüel adaptörü kapsam dışındadır; standart A101 mağaza fiyatları `marketfiyati.org.tr` üzerinden kesintisiz gelir.
+- **Kaynak bazlı önbellek ve retry cooldown (`services/aktuel.rs`):** Başarılı adaptörler `aktuel_sync_state` içinde **6 saat TTL** alır; başarısız olan adaptörler diğerlerini kilitlemeden **10 dakika** kısa retry cooldown ve `last_error_code` ile kaydedilir.
+- **Seçenek A katalog eşleştirme & IPC komutları:**
+  - Yeni Tauri komutları: `list_aktuel_deals(chain?)` (anında yerel SQLite'tan `AktuelListResponse` döner), `add_aktuel_deal_to_basket(deal_id, quantity?)`, `add_aktuel_deal_to_template(template_id, deal_id, quantity?)`.
+  - `AktuelService::resolve_or_upsert_aktuel_product`: Fırsat önce yerel `products` tablosunda (FTS5 + marka/anahtar kelime + birim tipi + `±10%` gramaj uyumu) yüksek güvenli tekil mevcut ürünle eşleştirilir. Eşleşme varsa o `product_key` kullanılır (4 market kıyaslaması ve sepet optimizasyonu doğrudan çalışır); yoksa `aktuel:<CHAIN>:<ref>` anahtarıyla `products` tablosuna `ON CONFLICT DO UPDATE` ile eklenir.
+- **UI & Sıfır Bildirim:** `AktuelView.tsx` (3. sekme, `⌘3` / `Ctrl+3`), `aktuelProductKeyByDealId` haritası ile kalıcı `✓ Defterde` + adet stepper'ı ve `✓ Şablonda (N)` toggle akışı sunar. Eşleşen ürün kartlarının altında sade tek satırlık rozet gösterilir; sistem veya push bildirimi gönderilmez.
 
 ### 2.5. Turso HTTP `/v2/pipeline` (`server_rev` Cursor + LWW) Senkronizasyonu
 - **Offline-first yerel yazma:** Tüm kullanıcı işlemleri önce yerel SQLite'a yazılır. Uzak senkronizasyon isteğe bağlıdır; yapılandırılmadıysa uygulama tamamen yerel çalışır.
@@ -103,9 +111,9 @@ flowchart TB
 | `basket.rs` | `basket_items` CRUD + silme tombstone'ları, `optimizer_settings` ve `Muadil` aday havuzu (`get_profile_catalog_offers`) |
 | `templates.rs` | `basket_templates` ve `basket_template_items` CRUD, doğrudan şablona ürün ekleme ve atomik toplu şablon uygulama |
 | `backup.rs` | Yerel JSON yedek dışa aktarımı ve `Merge` / `ReplaceBasketAndTemplates` (+ `sync_tombstones` korumalı) içe aktarımı |
-| `aktuel.rs` | `aktuel_deals` ve 6 saat TTL `aktuel_sync_state` |
+| `aktuel.rs` | `aktuel_deals` (`get_aktuel_deal_by_id` dahil) ve 6 saat TTL / 10 dk retry cooldown `aktuel_sync_state` (`list_aktuel_sync_states`) |
 | `sync_store.rs` | `sync_state` (`last_pulled_rev` dahil), `collect_sync_changes_since` ve FK-güvenli/LWW `apply_remote_sync_changes` |
-| `tests.rs` | Offline SQLite birim testleri (WAL, tek aktif profil, FTS5, delta geçmiş, migration temizliği, sepet/şablon/yedek/aktüel) |
+| `tests.rs` | Offline SQLite birim testleri (toplam **74** Rust + **25** Vitest offline test paketi; `src-tauri/src/` içinde `0` `unwrap(`) |
 
 ---
 
