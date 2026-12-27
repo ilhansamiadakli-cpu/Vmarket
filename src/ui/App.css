@@ -1234,11 +1234,16 @@ button:disabled {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .aktuel-badge {
   display: inline-flex;
   align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
   padding: 2px 7px;
   border-radius: 4px;
   background: var(--badge-aktuel-bg);
@@ -1246,6 +1251,133 @@ button:disabled {
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
+}
+
+.aktuel-badge-price {
+  flex-shrink: 0;
+}
+
+.aktuel-badge-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  opacity: 0.9;
+}
+
+.aktuel-detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.aktuel-detail-item {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.aktuel-detail-title {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.history-single-note {
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  font-size: 13px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.history-single-note strong {
+  color: var(--text-primary);
+}
+
+.offer-table tr.is-expandable {
+  cursor: pointer;
+}
+
+.offer-table tr.is-expandable:hover td {
+  background: var(--bg-elevated);
+}
+
+.table-expand-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.table-expand-trigger:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.expand-chevron {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.coverage-partial {
+  color: var(--status-warn);
+  font-weight: 600;
+}
+
+.single-plan-detail-row td {
+  background: var(--bg-canvas);
+  padding: var(--space-3);
+}
+
+.single-plan-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.single-detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.single-detail-heading {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.single-detail-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.single-detail-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.single-detail-item strong {
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .substitute-badge {

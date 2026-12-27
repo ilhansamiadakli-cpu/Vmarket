@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { CHAIN_LABELS, formatPriceTry, formatUnitPrice } from "../../core";
 import type {
   BasketOptimizationResult,
@@ -130,6 +130,7 @@ export function BasketOptimizationPanel({
   const [maxStores, setMaxStores] = useState(String(settings.maxStores));
   const [minSavings, setMinSavings] = useState(String(settings.minSavingsTry));
   const [saving, setSaving] = useState(false);
+  const [expandedChain, setExpandedChain] = useState<string | null>(null);
 
   useEffect(() => {
     setMaxStores(String(settings.maxStores));
@@ -208,9 +209,15 @@ export function BasketOptimizationPanel({
                   </span>
                 </div>
                 <div className="metric-box">
-                  <span className="metric-label">Tasarruf</span>
+                  <span className="metric-label">
+                    {optimization.recommendedMode === "SPLIT"
+                      ? "Tasarruf"
+                      : "Bölersen kazanç"}
+                  </span>
                   <span className="metric-value">
-                    {formatPriceTry(optimization.savingsTry)}
+                    {optimization.savingsTry > 0
+                      ? formatPriceTry(optimization.savingsTry)
+                      : "—"}
                   </span>
                 </div>
               </div>
@@ -268,21 +275,148 @@ export function BasketOptimizationPanel({
                   <tbody>
                     {optimization.singleStorePlans.map((pl, idx) => {
                       const chain = pl.chains[0];
+                      const rowKey = chain ?? String(idx);
+                      const missingCount = Math.max(0, pl.totalItems - pl.coveredCount);
+                      const isPartial = pl.coveredCount < pl.totalItems;
+                      const substitutes = pl.assignments.filter((a) => a.isSubstitute);
+                      const isExpandable =
+                        pl.substituteCount > 0 || pl.missingItems.length > 0;
+                      const isExpanded = isExpandable && expandedChain === rowKey;
+
                       return (
-                        <tr key={chain ?? idx} className={idx === 0 ? "is-cheapest" : ""}>
-                          <td>
-                            {chain && (
-                              <span className={`chain-pill chain-${chain.toLowerCase()}`}>
-                                {CHAIN_LABELS[chain]}
-                              </span>
-                            )}
-                          </td>
-                          <td className="num">
-                            {pl.coveredCount}/{pl.totalItems}
-                          </td>
-                          <td className="num muted">{pl.substituteCount}</td>
-                          <td className="num">{formatPriceTry(pl.totalTry)}</td>
-                        </tr>
+                        <Fragment key={rowKey}>
+                          <tr
+                            className={`${idx === 0 ? "is-cheapest" : ""} ${
+                              isExpandable ? "is-expandable" : ""
+                            } ${isExpanded ? "is-expanded" : ""}`}
+                            onClick={
+                              isExpandable
+                                ? () =>
+                                    setExpandedChain((prev) =>
+                                      prev === rowKey ? null : rowKey,
+                                    )
+                                : undefined
+                            }
+                          >
+                            <td>
+                              {isExpandable ? (
+                                <button
+                                  type="button"
+                                  className="table-expand-trigger"
+                                  aria-expanded={isExpanded}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setExpandedChain((prev) =>
+                                      prev === rowKey ? null : rowKey,
+                                    );
+                                  }}
+                                >
+                                  {chain && (
+                                    <span
+                                      className={`chain-pill chain-${chain.toLowerCase()}`}
+                                    >
+                                      {CHAIN_LABELS[chain]}
+                                    </span>
+                                  )}
+                                  <span className="expand-chevron" aria-hidden="true">
+                                    {isExpanded ? "▾" : "▸"}
+                                  </span>
+                                </button>
+                              ) : (
+                                chain && (
+                                  <span
+                                    className={`chain-pill chain-${chain.toLowerCase()}`}
+                                  >
+                                    {CHAIN_LABELS[chain]}
+                                  </span>
+                                )
+                              )}
+                            </td>
+                            <td className="num">
+                              {isPartial ? (
+                                <span className="coverage-partial">
+                                  {pl.coveredCount}/{pl.totalItems} ({missingCount} eksik)
+                                </span>
+                              ) : (
+                                `${pl.coveredCount}/${pl.totalItems}`
+                              )}
+                            </td>
+                            <td className="num muted">{pl.substituteCount}</td>
+                            <td
+                              className={`num ${isPartial ? "muted" : ""}`}
+                              title={isPartial ? "Eksik ürünler dahil değil" : undefined}
+                            >
+                              {formatPriceTry(pl.totalTry)}
+                            </td>
+                          </tr>
+                          {isExpanded && (
+                            <tr className="single-plan-detail-row">
+                              <td colSpan={4}>
+                                <div className="single-plan-detail">
+                                  {substitutes.length > 0 && (
+                                    <div className="single-detail-block">
+                                      <span className="single-detail-heading">
+                                        Muadil eşleşmeler ({substitutes.length})
+                                      </span>
+                                      <ul className="single-detail-list">
+                                        {substitutes.map((line) => {
+                                          const reqQty = formatQty(
+                                            line.requestedUnitType,
+                                            line.requestedNetQuantity,
+                                          );
+                                          const matchQty = formatQty(
+                                            line.matchedUnitType,
+                                            line.matchedNetQuantity,
+                                          );
+                                          const diffLabel = formatDiffLabel(
+                                            line.unitPriceDiffTry,
+                                            line.unitPriceBasis,
+                                          );
+                                          return (
+                                            <li
+                                              key={line.basketItemId}
+                                              className="single-detail-item"
+                                            >
+                                              <span>
+                                                {line.requestedTitle} →{" "}
+                                                <strong>{line.matchedTitle}</strong>
+                                                {reqQty && matchQty && reqQty !== matchQty
+                                                  ? ` (${reqQty} → ${matchQty})`
+                                                  : ""}
+                                                {diffLabel ? ` · ${diffLabel}` : ""}
+                                              </span>
+                                            </li>
+                                          );
+                                        })}
+                                      </ul>
+                                    </div>
+                                  )}
+                                  {pl.missingItems.length > 0 && (
+                                    <div className="single-detail-block">
+                                      <span className="single-detail-heading">
+                                        Eksik ürünler ({pl.missingItems.length})
+                                      </span>
+                                      <ul className="single-detail-list">
+                                        {pl.missingItems.map((m) => (
+                                          <li
+                                            key={m.basketItemId}
+                                            className="single-detail-item"
+                                          >
+                                            <span>
+                                              {m.quantity > 1 ? `${m.quantity}× ` : ""}
+                                              {m.title}
+                                            </span>
+                                            <span className="offer-count">{m.reason}</span>
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
                       );
                     })}
                   </tbody>

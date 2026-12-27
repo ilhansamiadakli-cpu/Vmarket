@@ -121,11 +121,12 @@ export function ProductDetailPanel({
             )}
           </div>
           {badges.length > 0 && (
-            <div className="aktuel-badge-row">
+            <div className="aktuel-detail-list">
               {badges.map((badge) => (
-                <span key={badge.id} className="aktuel-badge">
-                  {badge.badgeLabel}
-                </span>
+                <div key={badge.id} className="aktuel-detail-item">
+                  <span className="aktuel-badge">{badge.badgeLabel}</span>
+                  <span className="aktuel-detail-title">{badge.title}</span>
+                </div>
               ))}
             </div>
           )}
@@ -233,7 +234,13 @@ export function ProductDetailPanel({
 
         {historyLoading && !history ? (
           <div className="history-skeleton" aria-busy="true" />
-        ) : history && history.points.length > 0 ? (
+        ) : history && history.points.length === 1 ? (
+          <p className="history-single-note">
+            İlk fiyat kaydı: <strong>{formatPriceTry(history.points[0].priceTry)}</strong> (
+            {formatDateShort(history.points[0].observedAt)}) — fiyat değiştikçe 30 günlük grafik
+            oluşacak.
+          </p>
+        ) : history && history.points.length >= 2 ? (
           <>
             <div className="history-metrics">
               <div className="metric-box">

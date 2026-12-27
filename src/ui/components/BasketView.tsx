@@ -172,8 +172,13 @@ export function BasketView({
                 {aktuelBadges.length > 0 && (
                   <div className="aktuel-badge-row">
                     {aktuelBadges.slice(0, 1).map((badge) => (
-                      <span key={badge.id} className="aktuel-badge">
-                        {badge.badgeLabel}
+                      <span
+                        key={badge.id}
+                        className="aktuel-badge"
+                        title={`${badge.badgeLabel} — ${badge.title}`}
+                      >
+                        <span className="aktuel-badge-price">{badge.badgeLabel}</span>
+                        <span className="aktuel-badge-title">· {badge.title}</span>
                       </span>
                     ))}
                   </div>
