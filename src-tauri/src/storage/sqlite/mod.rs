@@ -1,4 +1,5 @@
 mod aktuel;
+pub mod backup;
 mod basket;
 mod catalog;
 mod locations;
@@ -8,10 +9,11 @@ mod templates;
 mod tests;
 
 use crate::domain::models::{
-    AktuelDeal, AktuelSyncState, BasketItem, BasketItemView, BasketTemplateView, DeltaWriteSummary,
-    InteractionKind, LocationProfile, MarketChain, OptimizerSettings, PriceHistoryPoint,
-    PriceObservation, Product, ProductWithOffers, SearchCacheEntry, Store, StoreOffer,
-    SyncChangeSet, SyncStateRecord, TopQueryItem, UnitPriceBasis, UnitType,
+    AktuelDeal, AktuelSyncState, BackupImportSummary, BasketItem, BasketItemView,
+    BasketTemplateView, DeltaWriteSummary, InteractionKind, LocalBackupPayload, LocationProfile,
+    MarketChain, OptimizerSettings, PriceHistoryPoint, PriceObservation, Product,
+    ProductWithOffers, SearchCacheEntry, Store, StoreOffer, SyncChangeSet, SyncStateRecord,
+    TopQueryItem, UnitPriceBasis, UnitType,
 };
 use crate::domain::normalizer::tokenize_for_fts;
 use crate::error::{AppError, ErrorCode};
@@ -592,6 +594,18 @@ impl StorageRepository for SqliteRepository {
 
     async fn apply_remote_sync_changes(&self, changes: &SyncChangeSet) -> Result<usize, AppError> {
         self.apply_remote_sync_changes_impl(changes).await
+    }
+
+    // Yerel JSON Yedekleme ve Geri Yukleme
+    async fn export_local_backup(&self) -> Result<LocalBackupPayload, AppError> {
+        self.export_local_backup_impl().await
+    }
+
+    async fn import_local_backup(
+        &self,
+        payload: LocalBackupPayload,
+    ) -> Result<BackupImportSummary, AppError> {
+        self.import_local_backup_impl(payload).await
     }
 }
 

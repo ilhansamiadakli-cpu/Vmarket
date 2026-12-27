@@ -1,0 +1,474 @@
+use super::{
+    map_db_err, now_rfc3339, row_to_basket_item, row_to_location_profile, row_to_product,
+    SqliteRepository,
+};
+use crate::domain::models::{
+    BackupImportSummary, BasketTemplateItemView, BasketTemplateView, LocalBackupPayload,
+    OptimizerSettings, TopQueryItem,
+};
+use crate::error::{AppError, ErrorCode};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use std::collections::HashMap;
+
+pub const LOCAL_BACKUP_SCHEMA_VERSION: u32 = 1;
+pub const LOCAL_BACKUP_APP_NAME: &str = "Vmarket";
+
+impl SqliteRepository {
+    pub(super) async fn export_local_backup_impl(&self) -> Result<LocalBackupPayload, AppError> {
+        self.run_blocking(|conn| {
+            // 1. Konum profilleri
+            let mut prof_stmt = conn
+                .prepare(
+                    "SELECT id, label, city, district, latitude, longitude, radius_km,
+                            is_active, created_at, updated_at
+                     FROM location_profiles
+                     ORDER BY is_active DESC, created_at ASC",
+                )
+                .map_err(map_db_err)?;
+            let prof_rows = prof_stmt
+                .query_map([], row_to_location_profile)
+                .map_err(map_db_err)?;
+            let mut location_profiles = Vec::new();
+            for row in prof_rows {
+                location_profiles.push(row.map_err(map_db_err)?);
+            }
+
+            // 2. Yalnizca basket_items ve basket_template_items tarafindan referans verilen urunler
+            let mut prod_stmt = conn
+                .prepare(
+                    "SELECT product_key, barcode, title, brand, canonical_name, canonical_category,
+                            unit_type, net_quantity, pack_count, image_url, source_adapter,
+                            first_seen_at, updated_at
+                     FROM products
+                     WHERE product_key IN (
+                         SELECT product_key FROM basket_items
+                         UNION
+                         SELECT product_key FROM basket_template_items
+                     )
+                     ORDER BY product_key ASC",
+                )
+                .map_err(map_db_err)?;
+            let prod_rows = prod_stmt
+                .query_map([], row_to_product)
+                .map_err(map_db_err)?;
+            let mut products = Vec::new();
+            for row in prod_rows {
+                products.push(row.map_err(map_db_err)?);
+            }
+
+            // 3. Aktif Market Defteri kalemleri
+            let mut basket_stmt = conn
+                .prepare(
+                    "SELECT id, product_key, quantity, note, is_checked, sort_order,
+                            created_at, updated_at
+                     FROM basket_items
+                     ORDER BY sort_order ASC, created_at ASC",
+                )
+                .map_err(map_db_err)?;
+            let basket_rows = basket_stmt
+                .query_map([], row_to_basket_item)
+                .map_err(map_db_err)?;
+            let mut basket_items = Vec::new();
+            for row in basket_rows {
+                basket_items.push(row.map_err(map_db_err)?);
+            }
+
+            // 4. Sablonlar ve alt kalemleri
+            let mut tpl_stmt = conn
+                .prepare(
+                    "SELECT id, name, sort_order, created_at, updated_at
+                     FROM basket_templates
+                     ORDER BY sort_order ASC, created_at ASC",
+                )
+                .map_err(map_db_err)?;
+            let tpl_rows = tpl_stmt
+                .query_map([], |row| {
+                    Ok(BasketTemplateView {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        sort_order: row.get(2)?,
+                        created_at: row.get(3)?,
+                        updated_at: row.get(4)?,
+                        items: Vec::new(),
+                    })
+                })
+                .map_err(map_db_err)?;
+            let mut basket_templates = Vec::new();
+            for row in tpl_rows {
+                basket_templates.push(row.map_err(map_db_err)?);
+            }
+
+            if !basket_templates.is_empty() {
+                let mut item_stmt = conn
+                    .prepare(
+                        "SELECT bti.id, bti.template_id, bti.product_key, p.title, p.brand,
+                                bti.quantity, bti.note, bti.sort_order
+                         FROM basket_template_items bti
+                         JOIN products p ON p.product_key = bti.product_key
+                         ORDER BY bti.template_id ASC, bti.sort_order ASC, bti.id ASC",
+                    )
+                    .map_err(map_db_err)?;
+                let item_rows = item_stmt
+                    .query_map([], |row| {
+                        Ok(BasketTemplateItemView {
+                            id: row.get(0)?,
+                            template_id: row.get(1)?,
+                            product_key: row.get(2)?,
+                            title: row.get(3)?,
+                            brand: row.get(4)?,
+                            quantity: row.get::<_, i64>(5)?.clamp(1, 99) as u32,
+                            note: row.get(6)?,
+                            sort_order: row.get(7)?,
+                        })
+                    })
+                    .map_err(map_db_err)?;
+                let mut items_by_tpl: HashMap<String, Vec<BasketTemplateItemView>> = HashMap::new();
+                for row in item_rows {
+                    let item = row.map_err(map_db_err)?;
+                    items_by_tpl
+                        .entry(item.template_id.clone())
+                        .or_default()
+                        .push(item);
+                }
+                for tpl in &mut basket_templates {
+                    if let Some(items) = items_by_tpl.remove(&tpl.id) {
+                        tpl.items = items;
+                    }
+                }
+            }
+
+            // 5. Optimizasyon ayarlari
+            let optimizer_settings = conn
+                .query_row(
+                    "SELECT max_stores, min_savings_try, updated_at
+                     FROM optimizer_settings
+                     WHERE id = 'default'",
+                    [],
+                    |row| {
+                        Ok(OptimizerSettings {
+                            max_stores: row.get::<_, i64>(0)?.clamp(1, 4) as u32,
+                            min_savings_try: row.get::<_, f64>(1)?.max(0.0),
+                            updated_at: row.get(2)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(map_db_err)?;
+
+            // 6. Sik aranan / sabitlenmis sorgular
+            let mut tq_stmt = conn
+                .prepare(
+                    "SELECT normalized_query, display_label, canonical_product_key,
+                            search_count, view_count, is_pinned, last_interacted_at
+                     FROM top_queries
+                     ORDER BY is_pinned DESC, view_count DESC, last_interacted_at DESC",
+                )
+                .map_err(map_db_err)?;
+            let tq_rows = tq_stmt
+                .query_map([], |row| {
+                    let pinned_int: i64 = row.get(5)?;
+                    Ok(TopQueryItem {
+                        normalized_query: row.get(0)?,
+                        display_label: row.get(1)?,
+                        canonical_product_key: row.get(2)?,
+                        search_count: row.get::<_, i64>(3)?.max(0) as u64,
+                        view_count: row.get::<_, i64>(4)?.max(0) as u64,
+                        is_pinned: pinned_int == 1,
+                        last_interacted_at: row.get(6)?,
+                    })
+                })
+                .map_err(map_db_err)?;
+            let mut top_queries = Vec::new();
+            for row in tq_rows {
+                top_queries.push(row.map_err(map_db_err)?);
+            }
+
+            Ok(LocalBackupPayload {
+                schema_version: LOCAL_BACKUP_SCHEMA_VERSION,
+                app: LOCAL_BACKUP_APP_NAME.to_string(),
+                exported_at: now_rfc3339(),
+                location_profiles,
+                products,
+                basket_items,
+                basket_templates,
+                optimizer_settings,
+                top_queries,
+            })
+        })
+        .await
+    }
+
+    pub(super) async fn import_local_backup_impl(
+        &self,
+        payload: LocalBackupPayload,
+    ) -> Result<BackupImportSummary, AppError> {
+        if payload.app != LOCAL_BACKUP_APP_NAME {
+            return Err(AppError::new(
+                ErrorCode::AdapterSchemaDrift,
+                "Bu dosya geçerli bir Vmarket yedeği değil",
+                false,
+            )
+            .with_source("backup"));
+        }
+        if payload.schema_version != LOCAL_BACKUP_SCHEMA_VERSION {
+            return Err(AppError::new(
+                ErrorCode::AdapterSchemaDrift,
+                format!(
+                    "Desteklenmeyen yedek sürümü: v{} (beklenen: v{})",
+                    payload.schema_version, LOCAL_BACKUP_SCHEMA_VERSION
+                ),
+                false,
+            )
+            .with_source("backup"));
+        }
+
+        self.run_blocking(move |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_db_err)?;
+
+            // 1. Urunler (FK hedefi — ON CONFLICT DO UPDATE, INSERT OR REPLACE kullanilmaz)
+            for p in &payload.products {
+                tx.execute(
+                    "INSERT INTO products (
+                        product_key, barcode, title, brand, canonical_name, canonical_category,
+                        unit_type, net_quantity, pack_count, image_url, source_adapter,
+                        first_seen_at, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                    ON CONFLICT(product_key) DO UPDATE SET
+                        barcode = COALESCE(excluded.barcode, products.barcode),
+                        title = excluded.title,
+                        brand = COALESCE(excluded.brand, products.brand),
+                        canonical_name = excluded.canonical_name,
+                        canonical_category = COALESCE(excluded.canonical_category, products.canonical_category),
+                        unit_type = excluded.unit_type,
+                        net_quantity = COALESCE(excluded.net_quantity, products.net_quantity),
+                        pack_count = excluded.pack_count,
+                        image_url = COALESCE(excluded.image_url, products.image_url),
+                        source_adapter = excluded.source_adapter,
+                        updated_at = excluded.updated_at",
+                    params![
+                        p.product_key,
+                        p.barcode,
+                        p.title,
+                        p.brand,
+                        p.canonical_name,
+                        p.canonical_category,
+                        p.unit_type.as_db_str(),
+                        p.net_quantity,
+                        i64::from(p.pack_count.max(1)),
+                        p.image_url,
+                        p.source_adapter,
+                        p.first_seen_at,
+                        p.updated_at
+                    ],
+                )
+                .map_err(map_db_err)?;
+            }
+
+            // 2. Konum profilleri (mevcut aktif profil varsa tek-aktif kisitini koru)
+            let existing_active_count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM location_profiles WHERE is_active = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(map_db_err)?;
+            let has_existing_active = existing_active_count > 0;
+            let mut activated_from_backup = false;
+            let mut imported_profiles = 0usize;
+
+            for prof in &payload.location_profiles {
+                let will_be_active =
+                    !has_existing_active && prof.is_active && !activated_from_backup;
+                if will_be_active {
+                    activated_from_backup = true;
+                }
+                tx.execute(
+                    "INSERT INTO location_profiles (
+                        id, label, city, district, latitude, longitude, radius_km,
+                        is_active, created_at, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                    ON CONFLICT(id) DO UPDATE SET
+                        label = excluded.label,
+                        city = excluded.city,
+                        district = excluded.district,
+                        latitude = excluded.latitude,
+                        longitude = excluded.longitude,
+                        radius_km = excluded.radius_km,
+                        updated_at = excluded.updated_at",
+                    params![
+                        prof.id,
+                        prof.label,
+                        prof.city,
+                        prof.district,
+                        prof.latitude,
+                        prof.longitude,
+                        prof.radius_km.clamp(1.0, 50.0),
+                        if will_be_active { 1 } else { 0 },
+                        prof.created_at,
+                        prof.updated_at
+                    ],
+                )
+                .map_err(map_db_err)?;
+                imported_profiles += 1;
+            }
+
+            // 3. Aktif Market Defteri kalemleri
+            let mut imported_basket_items = 0usize;
+            for item in &payload.basket_items {
+                tx.execute(
+                    "INSERT INTO basket_items (
+                        id, product_key, quantity, note, is_checked, sort_order,
+                        created_at, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    ON CONFLICT(product_key) DO UPDATE SET
+                        quantity = excluded.quantity,
+                        note = COALESCE(excluded.note, basket_items.note),
+                        is_checked = excluded.is_checked,
+                        sort_order = excluded.sort_order,
+                        updated_at = excluded.updated_at",
+                    params![
+                        item.id,
+                        item.product_key,
+                        i64::from(item.quantity.clamp(1, 99)),
+                        item.note,
+                        if item.is_checked { 1 } else { 0 },
+                        item.sort_order,
+                        item.created_at,
+                        item.updated_at
+                    ],
+                )
+                .map_err(map_db_err)?;
+                tx.execute(
+                    "DELETE FROM sync_tombstones WHERE entity_type = 'basket_item' AND entity_id = ?1",
+                    params![item.id],
+                )
+                .map_err(map_db_err)?;
+                imported_basket_items += 1;
+            }
+
+            // 4. Sablonlar ve alt kalemleri
+            let mut imported_templates = 0usize;
+            for tpl in &payload.basket_templates {
+                tx.execute(
+                    "INSERT INTO basket_templates (
+                        id, name, sort_order, created_at, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5)
+                    ON CONFLICT(id) DO UPDATE SET
+                        name = excluded.name,
+                        sort_order = excluded.sort_order,
+                        updated_at = excluded.updated_at",
+                    params![
+                        tpl.id,
+                        tpl.name,
+                        tpl.sort_order,
+                        tpl.created_at,
+                        tpl.updated_at
+                    ],
+                )
+                .map_err(map_db_err)?;
+
+                for item in &tpl.items {
+                    tx.execute(
+                        "INSERT INTO basket_template_items (
+                            id, template_id, product_key, quantity, note, sort_order
+                        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                        ON CONFLICT(template_id, product_key) DO UPDATE SET
+                            quantity = excluded.quantity,
+                            note = COALESCE(excluded.note, basket_template_items.note),
+                            sort_order = excluded.sort_order",
+                        params![
+                            item.id,
+                            tpl.id,
+                            item.product_key,
+                            i64::from(item.quantity.clamp(1, 99)),
+                            item.note,
+                            item.sort_order
+                        ],
+                    )
+                    .map_err(map_db_err)?;
+                }
+                imported_templates += 1;
+            }
+
+            // 5. Optimizasyon ayarlari
+            if let Some(ref settings) = payload.optimizer_settings {
+                let updated_at = if settings.updated_at.trim().is_empty() {
+                    now_rfc3339()
+                } else {
+                    settings.updated_at.clone()
+                };
+                let min_savings = if settings.min_savings_try.is_finite() {
+                    settings.min_savings_try.max(0.0)
+                } else {
+                    50.0
+                };
+                tx.execute(
+                    "INSERT INTO optimizer_settings (id, max_stores, min_savings_try, updated_at)
+                     VALUES ('default', ?1, ?2, ?3)
+                     ON CONFLICT(id) DO UPDATE SET
+                         max_stores = excluded.max_stores,
+                         min_savings_try = excluded.min_savings_try,
+                         updated_at = excluded.updated_at",
+                    params![i64::from(settings.max_stores.clamp(1, 4)), min_savings, updated_at],
+                )
+                .map_err(map_db_err)?;
+            }
+
+            // 6. Sik aranan / sabitlenmis sorgular
+            let mut imported_top_queries = 0usize;
+            for tq in &payload.top_queries {
+                let valid_product_key: Option<&str> = match tq.canonical_product_key.as_deref() {
+                    Some(pk) => {
+                        let exists: Option<String> = tx
+                            .query_row(
+                                "SELECT product_key FROM products WHERE product_key = ?1",
+                                params![pk],
+                                |row| row.get(0),
+                            )
+                            .optional()
+                            .map_err(map_db_err)?;
+                        exists.as_deref().map(|_| pk)
+                    }
+                    None => None,
+                };
+
+                tx.execute(
+                    "INSERT INTO top_queries (
+                        normalized_query, display_label, canonical_product_key,
+                        search_count, view_count, is_pinned, last_interacted_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    ON CONFLICT(normalized_query) DO UPDATE SET
+                        display_label = excluded.display_label,
+                        canonical_product_key = COALESCE(excluded.canonical_product_key, top_queries.canonical_product_key),
+                        search_count = MAX(top_queries.search_count, excluded.search_count),
+                        view_count = MAX(top_queries.view_count, excluded.view_count),
+                        is_pinned = MAX(top_queries.is_pinned, excluded.is_pinned),
+                        last_interacted_at = MAX(top_queries.last_interacted_at, excluded.last_interacted_at)",
+                    params![
+                        tq.normalized_query,
+                        tq.display_label,
+                        valid_product_key,
+                        tq.search_count.min(i64::MAX as u64) as i64,
+                        tq.view_count.min(i64::MAX as u64) as i64,
+                        if tq.is_pinned { 1 } else { 0 },
+                        tq.last_interacted_at
+                    ],
+                )
+                .map_err(map_db_err)?;
+                imported_top_queries += 1;
+            }
+
+            tx.commit().map_err(map_db_err)?;
+
+            Ok(BackupImportSummary {
+                profiles: imported_profiles,
+                basket_items: imported_basket_items,
+                templates: imported_templates,
+                top_queries: imported_top_queries,
+            })
+        })
+        .await
+    }
+}

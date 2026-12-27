@@ -10,15 +10,16 @@ use adapters::{AktuelSourceAdapter, MarketSourceAdapter};
 use chrono::{SecondsFormat, Utc};
 use domain::history::analyze_price_history;
 use domain::models::{
-    AktuelRefreshSummary, BasketItem, BasketItemView, BasketOptimizationResult, BasketTemplateView,
-    InteractionKind, LocationProfile, LocationProfileInput, OptimizerSettings,
-    OptimizerSettingsInput, PriceHistorySummary, SearchResponse, SyncConfigInput, SyncReport,
-    SyncStatus, TopQueryItem, UpdateBasketItemInput,
+    AktuelRefreshSummary, BackupImportSummary, BasketItem, BasketItemView,
+    BasketOptimizationResult, BasketTemplateView, InteractionKind, LocationProfile,
+    LocationProfileInput, OptimizerSettings, OptimizerSettingsInput, PriceHistorySummary,
+    SearchResponse, SyncConfigInput, SyncReport, SyncStatus, TopQueryItem, UpdateBasketItemInput,
 };
 use domain::normalizer::fold_turkish_ascii;
 use error::{AppError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use services::aktuel::AktuelService;
+use services::backup::BackupService;
 use services::basket::BasketService;
 use services::search::SearchService;
 use services::sync::SyncService;
@@ -41,6 +42,7 @@ pub struct AppState {
     pub basket: Arc<BasketService>,
     pub aktuel: Arc<AktuelService>,
     pub sync: Arc<SyncService>,
+    pub backup: Arc<BackupService>,
 }
 
 fn now_utc_iso() -> String {
@@ -339,6 +341,19 @@ async fn trigger_sync(state: State<'_, AppState>) -> Result<SyncReport, AppError
     state.sync.sync_now(CancellationToken::new()).await
 }
 
+#[tauri::command]
+async fn export_local_backup_json(state: State<'_, AppState>) -> Result<String, AppError> {
+    state.backup.export_json().await
+}
+
+#[tauri::command]
+async fn import_local_backup_json(
+    json_str: String,
+    state: State<'_, AppState>,
+) -> Result<BackupImportSummary, AppError> {
+    state.backup.import_json(&json_str).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -371,6 +386,7 @@ pub fn run() {
                 SyncService::new(Arc::clone(&repo), &app_data_dir)
                     .map_err(|err| std::io::Error::other(err.message))?,
             );
+            let backup = Arc::new(BackupService::new(Arc::clone(&repo)));
 
             app.manage(AppState {
                 repo,
@@ -378,6 +394,7 @@ pub fn run() {
                 basket,
                 aktuel,
                 sync,
+                backup,
             });
             Ok(())
         })
@@ -409,7 +426,9 @@ pub fn run() {
             refresh_aktuel_deals,
             get_sync_status,
             save_sync_config,
-            trigger_sync
+            trigger_sync,
+            export_local_backup_json,
+            import_local_backup_json
         ])
         .run(tauri::generate_context!())
         .expect("Tauri uygulamasi baslatilamadi");

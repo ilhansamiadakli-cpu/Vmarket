@@ -208,6 +208,13 @@ function makeApi(overrides?: Partial<MarketRadarApi>): MarketRadarApi {
         lastErrorMessage: null,
       },
     })),
+    exportLocalBackupJson: vi.fn(async () => '{"schemaVersion":1,"app":"Vmarket"}'),
+    importLocalBackupJson: vi.fn(async () => ({
+      profiles: 0,
+      basketItems: 0,
+      templates: 0,
+      topQueries: 0,
+    })),
     ...overrides,
   };
 }
@@ -484,5 +491,80 @@ describe("MarketRadarStore", () => {
       force: false,
       maxAgeHours: 6,
     });
+  });
+
+  it("reloads profiles, basket, templates, settings, top queries, and optimization after importBackupJson", async () => {
+    const importedProfile: LocationProfile = {
+      ...sampleProfile,
+      id: "loc-imported",
+      label: "Ankara / Çankaya",
+    };
+    const importedBasket: BasketItemView = {
+      item: {
+        id: "b-imp",
+        productKey: sampleProduct.product.productKey,
+        quantity: 2,
+        note: "Yedek",
+        isChecked: false,
+        sortOrder: 0,
+        createdAt: "2026-12-27T00:00:00Z",
+        updatedAt: "2026-12-27T00:00:00Z",
+      },
+      product: sampleProduct.product,
+      offers: sampleProduct.offers,
+      aktuelBadges: [],
+    };
+    const importedTemplate: BasketTemplateView = {
+      id: "tpl-imp",
+      name: "Kahvaltılık",
+      sortOrder: 0,
+      createdAt: "2026-12-27T00:00:00Z",
+      updatedAt: "2026-12-27T00:00:00Z",
+      items: [],
+    };
+    const api = makeApi({
+      importLocalBackupJson: vi.fn(async () => ({
+        profiles: 1,
+        basketItems: 1,
+        templates: 1,
+        topQueries: 1,
+      })),
+      listLocationProfiles: vi.fn(async () => [importedProfile]),
+      listBasketItems: vi.fn(async () => [importedBasket]),
+      listBasketTemplates: vi.fn(async () => [importedTemplate]),
+      getOptimizerSettings: vi.fn(async () => ({
+        maxStores: 3,
+        minSavingsTry: 75,
+        updatedAt: "2026-12-27T00:00:00Z",
+      })),
+      getTopQueries: vi.fn(async () => [
+        {
+          normalizedQuery: "kasar",
+          displayLabel: "Kaşar",
+          canonicalProductKey: sampleProduct.product.productKey,
+          searchCount: 2,
+          viewCount: 3,
+          isPinned: true,
+          lastInteractedAt: "2026-12-27T00:00:00Z",
+        },
+      ]),
+    });
+    const store = new MarketRadarStore(api, { debounceMs: 5 });
+
+    const summary = await store.importBackupJson('{"schemaVersion":1,"app":"Vmarket"}');
+    expect(summary).toEqual({
+      profiles: 1,
+      basketItems: 1,
+      templates: 1,
+      topQueries: 1,
+    });
+
+    const state = store.getState();
+    expect(state.activeProfile?.id).toBe("loc-imported");
+    expect(state.basketItems).toHaveLength(1);
+    expect(state.templates).toHaveLength(1);
+    expect(state.optimizerSettings.maxStores).toBe(3);
+    expect(state.topQueries).toHaveLength(1);
+    expect(api.optimizeBasket).toHaveBeenCalledTimes(1);
   });
 });

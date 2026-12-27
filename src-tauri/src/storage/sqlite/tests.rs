@@ -733,3 +733,276 @@
             .expect("count children");
         assert_eq!(remaining_children, 0);
     }
+
+    #[tokio::test]
+    async fn local_backup_export_and_import_into_clean_db_restores_all_data() {
+        use crate::services::backup::BackupService;
+
+        let src_repo = Arc::new(SqliteRepository::open_in_memory().expect("src db"));
+        let now = now_rfc3339();
+
+        src_repo
+            .upsert_location_profile(LocationProfile {
+                id: "loc-of".to_string(),
+                label: "Trabzon / Of".to_string(),
+                city: "Trabzon".to_string(),
+                district: "Of".to_string(),
+                latitude: 40.9476,
+                longitude: 40.2694,
+                radius_km: 5.0,
+                is_active: true,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            })
+            .await
+            .expect("profile");
+
+        src_repo
+            .upsert_products(&[
+                Product {
+                    product_key: "p-ref-1".to_string(),
+                    barcode: None,
+                    title: "Sutas Sut 1 L".to_string(),
+                    brand: Some("Sutas".to_string()),
+                    canonical_name: "sutas sut 1 l".to_string(),
+                    canonical_category: Some("Sut".to_string()),
+                    unit_type: UnitType::Milliliter,
+                    net_quantity: Some(1000.0),
+                    pack_count: 1,
+                    image_url: None,
+                    source_adapter: "marketfiyati".to_string(),
+                    first_seen_at: now.clone(),
+                    updated_at: now.clone(),
+                },
+                Product {
+                    product_key: "p-unref".to_string(),
+                    barcode: None,
+                    title: "Sadece Katalog Urunu".to_string(),
+                    brand: None,
+                    canonical_name: "sadece katalog urunu".to_string(),
+                    canonical_category: None,
+                    unit_type: UnitType::Piece,
+                    net_quantity: Some(1.0),
+                    pack_count: 1,
+                    image_url: None,
+                    source_adapter: "marketfiyati".to_string(),
+                    first_seen_at: now.clone(),
+                    updated_at: now.clone(),
+                },
+            ])
+            .await
+            .expect("products");
+
+        src_repo
+            .add_basket_item("p-ref-1", 3, Some("Gunluk"))
+            .await
+            .expect("basket");
+        src_repo
+            .save_basket_as_template("Haftalik Temel")
+            .await
+            .expect("template");
+        src_repo
+            .save_optimizer_settings(OptimizerSettings {
+                max_stores: 3,
+                min_savings_try: 75.0,
+                updated_at: now.clone(),
+            })
+            .await
+            .expect("settings");
+        src_repo
+            .record_query_interaction("sutas sut", "Sutas Sut 1 L", Some("p-ref-1"), InteractionKind::View)
+            .await
+            .expect("top query");
+
+        let src_backup = BackupService::new(src_repo.clone());
+        let json = src_backup.export_json().await.expect("export json");
+
+        // Referans edilmeyen p-unref katalog urunu yedekte olmamali
+        assert!(json.contains("p-ref-1"));
+        assert!(!json.contains("p-unref"));
+
+        let dst_repo = Arc::new(SqliteRepository::open_in_memory().expect("dst db"));
+        let dst_backup = BackupService::new(dst_repo.clone());
+        let summary = dst_backup.import_json(&json).await.expect("import json");
+
+        assert_eq!(summary.profiles, 1);
+        assert_eq!(summary.basket_items, 1);
+        assert_eq!(summary.templates, 1);
+        assert!(summary.top_queries >= 1);
+
+        let active = dst_repo
+            .get_active_location_profile()
+            .await
+            .expect("active")
+            .expect("some active");
+        assert_eq!(active.id, "loc-of");
+        assert!(active.is_active);
+
+        let basket = dst_repo.list_basket_items(None).await.expect("basket");
+        assert_eq!(basket.len(), 1);
+        assert_eq!(basket[0].item.quantity, 3);
+        assert_eq!(basket[0].item.note.as_deref(), Some("Gunluk"));
+
+        let templates = dst_repo.list_basket_templates().await.expect("templates");
+        assert_eq!(templates.len(), 1);
+        assert_eq!(templates[0].name, "Haftalik Temel");
+        assert_eq!(templates[0].items.len(), 1);
+
+        let settings = dst_repo.get_optimizer_settings().await.expect("settings");
+        assert_eq!(settings.max_stores, 3);
+        assert_eq!(settings.min_savings_try, 75.0);
+
+        let queries = dst_repo.get_top_queries(20).await.expect("queries");
+        assert!(queries.iter().any(|q| q.normalized_query == "sutas sut"));
+    }
+
+    #[tokio::test]
+    async fn local_backup_merge_import_preserves_existing_active_profile_and_data() {
+        use crate::services::backup::BackupService;
+
+        let src_repo = Arc::new(SqliteRepository::open_in_memory().expect("src"));
+        let dst_repo = Arc::new(SqliteRepository::open_in_memory().expect("dst"));
+        let now = now_rfc3339();
+
+        // Kaynak: Andirin (aktif) + p-src urunu
+        src_repo
+            .upsert_location_profile(LocationProfile {
+                id: "loc-andirin".to_string(),
+                label: "Kahramanmaras / Andirin".to_string(),
+                city: "Kahramanmaras".to_string(),
+                district: "Andirin".to_string(),
+                latitude: 37.575,
+                longitude: 36.3552,
+                radius_km: 5.0,
+                is_active: true,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            })
+            .await
+            .expect("src profile");
+        src_repo
+            .upsert_products(&[Product {
+                product_key: "p-src".to_string(),
+                barcode: None,
+                title: "Yedek Peynir 500 g".to_string(),
+                brand: None,
+                canonical_name: "yedek peynir 500 g".to_string(),
+                canonical_category: Some("Peynir".to_string()),
+                unit_type: UnitType::Gram,
+                net_quantity: Some(500.0),
+                pack_count: 1,
+                image_url: None,
+                source_adapter: "marketfiyati".to_string(),
+                first_seen_at: now.clone(),
+                updated_at: now.clone(),
+            }])
+            .await
+            .expect("src prod");
+        src_repo
+            .add_basket_item("p-src", 1, None)
+            .await
+            .expect("src basket");
+
+        // Hedef: Of (aktif) + p-dst urunu zaten var
+        dst_repo
+            .upsert_location_profile(LocationProfile {
+                id: "loc-of".to_string(),
+                label: "Trabzon / Of".to_string(),
+                city: "Trabzon".to_string(),
+                district: "Of".to_string(),
+                latitude: 40.9476,
+                longitude: 40.2694,
+                radius_km: 5.0,
+                is_active: true,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            })
+            .await
+            .expect("dst profile");
+        dst_repo
+            .upsert_products(&[Product {
+                product_key: "p-dst".to_string(),
+                barcode: None,
+                title: "Mevcut Cay 1 kg".to_string(),
+                brand: None,
+                canonical_name: "mevcut cay 1 kg".to_string(),
+                canonical_category: Some("Cay".to_string()),
+                unit_type: UnitType::Gram,
+                net_quantity: Some(1000.0),
+                pack_count: 1,
+                image_url: None,
+                source_adapter: "marketfiyati".to_string(),
+                first_seen_at: now.clone(),
+                updated_at: now,
+            }])
+            .await
+            .expect("dst prod");
+        dst_repo
+            .add_basket_item("p-dst", 2, None)
+            .await
+            .expect("dst basket");
+
+        let json = BackupService::new(src_repo)
+            .export_json()
+            .await
+            .expect("export");
+        BackupService::new(dst_repo.clone())
+            .import_json(&json)
+            .await
+            .expect("merge import");
+
+        // Hedefin aktif profili loc-of olarak kalmali, loc-andirin is_active=false olarak eklenmeli
+        let profiles = dst_repo.list_location_profiles().await.expect("profiles");
+        assert_eq!(profiles.len(), 2);
+        let active = dst_repo
+            .get_active_location_profile()
+            .await
+            .expect("active")
+            .expect("some");
+        assert_eq!(active.id, "loc-of");
+
+        // Her iki sepet kalemi de birlesmis olmali
+        let basket = dst_repo.list_basket_items(None).await.expect("basket");
+        assert_eq!(basket.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn local_backup_rejects_corrupt_json_and_unsupported_schema_version() {
+        use crate::services::backup::BackupService;
+
+        let repo = Arc::new(SqliteRepository::open_in_memory().expect("db"));
+        let now = now_rfc3339();
+        repo.upsert_location_profile(LocationProfile {
+            id: "loc-stay".to_string(),
+            label: "Trabzon / Of".to_string(),
+            city: "Trabzon".to_string(),
+            district: "Of".to_string(),
+            latitude: 40.9476,
+            longitude: 40.2694,
+            radius_km: 5.0,
+            is_active: true,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+        .await
+        .expect("profile");
+
+        let service = BackupService::new(repo.clone());
+
+        // Bozuk JSON
+        let bad_json = service.import_json("{ bozuk json").await;
+        assert!(bad_json.is_err());
+
+        // Desteklenmeyen schema_version = 99
+        let future_ver = service
+            .import_json(
+                r#"{"schemaVersion":99,"app":"Vmarket","exportedAt":"2026-12-27T00:00:00Z"}"#,
+            )
+            .await;
+        assert!(future_ver.is_err());
+
+        // Mevcut veri bozulmamali
+        let profiles = repo.list_location_profiles().await.expect("profiles");
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].id, "loc-stay");
+    }

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AktuelRefreshSummary,
+  BackupImportSummary,
   BasketItem,
   BasketItemView,
   BasketOptimizationResult,
@@ -62,6 +63,8 @@ export interface MarketRadarApi {
   getSyncStatus: () => Promise<SyncStatus>;
   saveSyncConfig: (input: SyncConfigInput) => Promise<SyncStatus>;
   triggerSync: () => Promise<SyncReport>;
+  exportLocalBackupJson: () => Promise<string>;
+  importLocalBackupJson: (jsonStr: string) => Promise<BackupImportSummary>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -124,6 +127,9 @@ export const tauriApi: MarketRadarApi = {
   getSyncStatus: () => invoke<SyncStatus>("get_sync_status"),
   saveSyncConfig: (input) => invoke<SyncStatus>("save_sync_config", { input }),
   triggerSync: () => invoke<SyncReport>("trigger_sync"),
+  exportLocalBackupJson: () => invoke<string>("export_local_backup_json"),
+  importLocalBackupJson: (jsonStr) =>
+    invoke<BackupImportSummary>("import_local_backup_json", { jsonStr }),
 };
 
 export interface RequestController {

@@ -1,10 +1,10 @@
 pub mod sqlite;
 
 use crate::domain::models::{
-    AktuelDeal, AktuelSyncState, BasketItem, BasketItemView, BasketTemplateView, DeltaWriteSummary,
-    InteractionKind, LocationProfile, OptimizerSettings, PriceHistoryPoint, PriceObservation,
-    Product, ProductWithOffers, SearchCacheEntry, Store, SyncChangeSet, SyncStateRecord,
-    TopQueryItem,
+    AktuelDeal, AktuelSyncState, BackupImportSummary, BasketItem, BasketItemView,
+    BasketTemplateView, DeltaWriteSummary, InteractionKind, LocalBackupPayload, LocationProfile,
+    OptimizerSettings, PriceHistoryPoint, PriceObservation, Product, ProductWithOffers,
+    SearchCacheEntry, Store, SyncChangeSet, SyncStateRecord, TopQueryItem,
 };
 use crate::error::AppError;
 use async_trait::async_trait;
@@ -146,4 +146,11 @@ pub trait StorageRepository: Send + Sync {
         since_iso: Option<&str>,
     ) -> Result<SyncChangeSet, AppError>;
     async fn apply_remote_sync_changes(&self, changes: &SyncChangeSet) -> Result<usize, AppError>;
+
+    // Yerel JSON Yedekleme ve Geri Yukleme
+    async fn export_local_backup(&self) -> Result<LocalBackupPayload, AppError>;
+    async fn import_local_backup(
+        &self,
+        payload: LocalBackupPayload,
+    ) -> Result<BackupImportSummary, AppError>;
 }

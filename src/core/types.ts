@@ -238,6 +238,13 @@ export interface SyncReport {
   status: SyncStatus;
 }
 
+export interface BackupImportSummary {
+  profiles: number;
+  basketItems: number;
+  templates: number;
+  topQueries: number;
+}
+
 export interface PriceHistoryPoint {
   id: string;
   productKey: string;

@@ -263,6 +263,34 @@ pub struct BasketTemplateView {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct LocalBackupPayload {
+    pub schema_version: u32,
+    pub app: String,
+    pub exported_at: String,
+    #[serde(default)]
+    pub location_profiles: Vec<LocationProfile>,
+    #[serde(default)]
+    pub products: Vec<Product>,
+    #[serde(default)]
+    pub basket_items: Vec<BasketItem>,
+    #[serde(default)]
+    pub basket_templates: Vec<BasketTemplateView>,
+    pub optimizer_settings: Option<OptimizerSettings>,
+    #[serde(default)]
+    pub top_queries: Vec<TopQueryItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupImportSummary {
+    pub profiles: usize,
+    pub basket_items: usize,
+    pub templates: usize,
+    pub top_queries: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct OptimizerSettings {
     pub max_stores: u32,
     pub min_savings_try: f64,

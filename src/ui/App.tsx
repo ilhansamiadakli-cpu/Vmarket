@@ -274,6 +274,8 @@ export function App() {
             disabled={state.isWebPreview}
             onSave={(input) => store.saveSyncConfig(input)}
             onSyncNow={() => store.triggerSync(false)}
+            onExportBackup={() => store.exportBackupJson()}
+            onImportBackup={(jsonStr) => store.importBackupJson(jsonStr)}
           />
           <button
             type="button"

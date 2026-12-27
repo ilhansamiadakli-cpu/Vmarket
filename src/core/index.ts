@@ -43,6 +43,7 @@ export type {
   ActiveTab,
   AktuelBadge,
   AktuelRefreshSummary,
+  BackupImportSummary,
   BasketItem,
   BasketItemView,
   BasketOptimizationResult,

@@ -3,6 +3,7 @@ import type { AppError } from "./errors";
 import type { HealthStatus, MarketRadarApi } from "./ipc";
 import type {
   ActiveTab,
+  BackupImportSummary,
   BasketItemView,
   BasketOptimizationResult,
   BasketTemplateView,
@@ -689,6 +690,45 @@ export class MarketRadarStore {
         errorBanner: silent ? this.state.errorBanner : banner,
       });
     }
+  }
+
+  async exportBackupJson(): Promise<string> {
+    if (this.state.isWebPreview) {
+      throw new Error("Yedekleme yalnızca Tauri uygulamasında kullanılabilir.");
+    }
+    return this.api.exportLocalBackupJson();
+  }
+
+  async importBackupJson(jsonStr: string): Promise<BackupImportSummary> {
+    if (this.state.isWebPreview) {
+      throw new Error("Geri yükleme yalnızca Tauri uygulamasında kullanılabilir.");
+    }
+    const summary = await this.api.importLocalBackupJson(jsonStr);
+    const [profiles, basketItems, templates, optimizerSettings, topQueries] =
+      await Promise.all([
+        this.api.listLocationProfiles().catch(() => this.state.profiles),
+        this.api.listBasketItems().catch(() => this.state.basketItems),
+        this.api.listBasketTemplates().catch(() => this.state.templates),
+        this.api.getOptimizerSettings().catch(() => this.state.optimizerSettings),
+        this.api.getTopQueries(20).catch(() => this.state.topQueries),
+      ]);
+    const activeProfile = profiles.find((p) => p.isActive) ?? profiles[0] ?? null;
+    this.emit({
+      profiles,
+      activeProfile,
+      basketItems,
+      templates,
+      optimizerSettings,
+      topQueries,
+      errorBanner: null,
+    });
+    if (activeProfile && basketItems.length > 0) {
+      await this.optimizeBasket();
+    } else {
+      this.emit({ optimization: null });
+    }
+    this.scheduleBackgroundSync();
+    return summary;
   }
 
   private scheduleBackgroundSync(): void {

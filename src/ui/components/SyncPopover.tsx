@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { SyncConfigInput, SyncStatus } from "../../core";
+import { isAppError } from "../../core";
+import type { BackupImportSummary, SyncConfigInput, SyncStatus } from "../../core";
 import { IconClose, IconCloud, IconRefresh, IconTrash } from "./Icons";
 
 interface SyncPopoverProps {
@@ -9,6 +10,29 @@ interface SyncPopoverProps {
   disabled?: boolean;
   onSave: (input: SyncConfigInput) => Promise<SyncStatus | null>;
   onSyncNow: () => Promise<void>;
+  onExportBackup: () => Promise<string>;
+  onImportBackup: (jsonStr: string) => Promise<BackupImportSummary>;
+}
+
+function extractErrorMessage(err: unknown): string {
+  if (isAppError(err)) {
+    return err.message;
+  }
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  if (typeof err === "string" && err.trim().length > 0) {
+    return err;
+  }
+  return "İşlem sırasında beklenmeyen bir hata oluştu.";
+}
+
+function buildBackupFilename(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `vmarket-yedek-${y}-${m}-${d}.json`;
 }
 
 function formatSyncTime(iso: string | null): string | null {
@@ -34,13 +58,19 @@ export function SyncPopover({
   disabled = false,
   onSave,
   onSyncNow,
+  onExportBackup,
+  onImportBackup,
 }: SyncPopoverProps) {
   const [open, setOpen] = useState(false);
   const [databaseUrl, setDatabaseUrl] = useState("");
   const [authToken, setAuthToken] = useState("");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) {
@@ -101,6 +131,65 @@ export function SyncPopover({
     setDatabaseUrl("");
     setAuthToken("");
     setSaving(false);
+  };
+
+  const handleExportBackup = async () => {
+    setBackupBusy(true);
+    setBackupNotice(null);
+    setBackupError(null);
+    try {
+      const json = await onExportBackup();
+      let downloaded = false;
+      try {
+        const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = buildBackupFilename();
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+        downloaded = true;
+      } catch {
+        downloaded = false;
+      }
+
+      if (downloaded) {
+        setBackupNotice("Yedek dosyası indirildi.");
+      } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(json);
+        setBackupNotice("İndirme engellendi; yedek JSON panoya kopyalandı.");
+      } else {
+        setBackupError("Yedek dosyası indirilemedi.");
+      }
+    } catch (err) {
+      setBackupError(extractErrorMessage(err));
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) {
+      return;
+    }
+    setBackupBusy(true);
+    setBackupNotice(null);
+    setBackupError(null);
+    try {
+      const text = await file.text();
+      const summary = await onImportBackup(text);
+      setBackupNotice(
+        `${summary.profiles} konum, ${summary.basketItems} ürün, ${summary.templates} şablon içe aktarıldı`,
+      );
+    } catch (err) {
+      setBackupError(extractErrorMessage(err));
+    } finally {
+      setBackupBusy(false);
+    }
   };
 
   const hasError = Boolean(status?.lastErrorCode);
@@ -218,6 +307,41 @@ export function SyncPopover({
               )}
             </div>
           </form>
+
+          <div className="backup-section">
+            <h3 className="backup-section-title">Yerel Yedek (JSON)</h3>
+            <div className="backup-actions">
+              <button
+                type="button"
+                className="btn-secondary btn-compact"
+                disabled={backupBusy}
+                onClick={() => void handleExportBackup()}
+              >
+                Yedeği indir (.json)
+              </button>
+              <button
+                type="button"
+                className="btn-secondary btn-compact"
+                disabled={backupBusy}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                Yedekten geri yükle
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="sr-only"
+                onChange={(e) => void handleImportFile(e)}
+              />
+            </div>
+            {backupNotice && (
+              <p className="backup-notice" role="status" aria-live="polite">
+                {backupNotice}
+              </p>
+            )}
+            {backupError && <p className="form-error">{backupError}</p>}
+          </div>
         </div>
         </>
       )}
