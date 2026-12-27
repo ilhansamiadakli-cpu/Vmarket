@@ -1,5 +1,8 @@
 # Vmarket
 
+[![CI](https://github.com/ilhansamiadakli-cpu/Vmarket/actions/workflows/ci.yml/badge.svg)](https://github.com/ilhansamiadakli-cpu/Vmarket/actions/workflows/ci.yml)
+**Lisans:** [MIT](LICENSE)
+
 A101, BİM, ŞOK ve Migros fiyatlarını seçili konumdaki yakın şubelere göre karşılaştıran, birim fiyat (`TL/kg`, `TL/L`, `TL/adet`) temelli `Muadil` eşleştirmesi ve varsayılan olarak en fazla 2 market / en az 50 TL tasarruf eşikli sepet optimizasyonu yapan, offline-first macOS ve Android (Tauri v2) uygulaması.
 
 Tüm veriler yerel SQLite (WAL + FTS5) üzerinde tutulur; ağ yokken önbellekten anında çalışır ve istenirse ücretsiz bir Turso (libSQL) veritabanı üzerinden macOS ile Android arasında artımlı olarak senkronize edilir.
@@ -151,3 +154,11 @@ make clean-all       # Tüm Rust target ve Android build/.gradle önbelleğini t
 - Barkod okuma ile hızlı ürün sorgulama ve fiyat geçmişine erişim (Android)
 - Konum profili eklerken adres/ilçe araması ile otomatik koordinat doldurma
 - İsteğe bağlı yerel JSON yedek dışa/içe aktarma
+
+---
+
+## Veri Kaynakları ve Yasal Uyarı
+
+Vmarket'in **A101, BİM, ŞOK, Migros** veya **marketfiyati.org.tr** ile hiçbir resmi bağı, ortaklığı, sponsorluğu veya ticari ilişkisi yoktur.
+
+Bu proje yalnızca kişisel kullanım ve eğitim amaçlı geliştirilmiş açık kaynaklı ([MIT](LICENSE)) bir araçtır. Uygulamada görüntülenen ürün adları, fiyatlar, şube bilgileri ve haftalık aktüel fırsatlar yalnızca bilgilendirme amaçlı sunulur; raf/kasa fiyatlarıyla farklılık gösterebilir. Tüm marka adları ve ticari markalar ilgili hak sahiplerine aittir.

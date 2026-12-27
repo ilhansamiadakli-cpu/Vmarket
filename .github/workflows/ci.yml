@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: pnpm kur
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Node.js 22 kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Rust stable kur
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust önbelleğini etkinleştir
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Tauri v2 Linux sistem bağımlılıklarını kur
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            pkg-config \
+            libssl-dev
+
+      - name: Frontend bağımlılıklarını kur
+        run: pnpm install --frozen-lockfile
+
+      - name: Frontend birim testlerini çalıştır
+        run: pnpm test
+
+      - name: Frontend üretim derlemesini doğrula
+        run: pnpm build
+
+      - name: Rust birim ve fixture testlerini çalıştır
+        run: cargo test --manifest-path src-tauri/Cargo.toml
