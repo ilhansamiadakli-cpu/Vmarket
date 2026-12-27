@@ -2370,7 +2370,7 @@ button:disabled {
     bottom: 0;
     z-index: 30;
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(3, 1fr);
     background: var(--bg-surface);
     border-top: 1px solid var(--border-subtle);
     box-shadow: 0 -4px 16px rgba(15, 19, 17, 0.08);
@@ -2544,12 +2544,408 @@ button:disabled {
   }
 }
 
+/* Aktuel Firsatlar Sekmesi */
+.workspace-aktuel {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+  padding: var(--space-4);
+}
+
+.aktuel-container {
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.aktuel-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.aktuel-controls-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.aktuel-chain-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.aktuel-refresh-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.aktuel-sync-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.aktuel-controls-sub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.aktuel-filter-input-wrap {
+  flex: 1 1 240px;
+  max-width: 380px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-2) 0 var(--space-3);
+  min-height: 36px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-muted);
+}
+
+.aktuel-filter-input-wrap:focus-within {
+  border-color: var(--focus-ring);
+}
+
+.aktuel-filter-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.aktuel-filter-input::placeholder {
+  color: var(--text-muted);
+}
+
+.aktuel-clear-btn {
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
+}
+
+.aktuel-date-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.aktuel-date-chip {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 120ms ease-out, background-color 120ms ease-out, color 120ms ease-out;
+}
+
+.aktuel-date-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.aktuel-date-chip.is-active {
+  background: var(--badge-aktuel-bg);
+  border-color: var(--badge-aktuel-fg);
+  color: var(--badge-aktuel-fg);
+  font-weight: 600;
+}
+
+.aktuel-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.aktuel-notice.is-error {
+  background: var(--status-error-bg);
+  color: var(--status-error);
+}
+
+.aktuel-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.aktuel-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+
+.aktuel-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.aktuel-card-date {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aktuel-card-body {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  flex: 1;
+  min-width: 0;
+}
+
+.aktuel-card-thumb {
+  width: 68px;
+  height: 68px;
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 4px;
+}
+
+.aktuel-card-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.aktuel-card-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.aktuel-card-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.aktuel-card-brand {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aktuel-card-pricing {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.aktuel-card-price {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.aktuel-card-unit {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.aktuel-card-condition {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--badge-aktuel-bg);
+  color: var(--badge-aktuel-fg);
+  font-size: 11px;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aktuel-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.aktuel-in-basket-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.aktuel-in-basket-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.aktuel-tpl-btn.is-in-template {
+  background: var(--accent-soft);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.aktuel-tpl-menu {
+  right: 0;
+  left: auto;
+  min-width: 196px;
+}
+
+.aktuel-tpl-option-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.aktuel-tpl-check {
+  display: inline-flex;
+  color: var(--status-ok);
+  flex-shrink: 0;
+}
+
+.template-add-option.is-selected {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.aktuel-empty {
+  padding: var(--space-6) var(--space-4);
+}
+
+.is-spinning {
+  display: inline-flex;
+  animation: vmarket-spin 0.9s linear infinite;
+}
+
+@keyframes vmarket-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.skeleton-line.is-xs {
+  width: 64px;
+  height: 16px;
+}
+
+@media (max-width: 1120px) {
+  .aktuel-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 899px) {
+  .workspace-aktuel {
+    overflow-y: visible;
+    padding: var(--space-3) var(--space-3) calc(var(--mobile-nav-h) + 28px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (max-width: 768px) {
+  .aktuel-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .aktuel-filter-input-wrap {
+    max-width: none;
+  }
+
+  .aktuel-filter-input {
+    font-size: 16px;
+  }
+
+  .aktuel-date-chip {
+    min-height: 36px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .top-progress.is-active::after,
   .skeleton-thumb,
   .skeleton-line,
   .skeleton-price,
-  .history-skeleton {
+  .history-skeleton,
+  .is-spinning {
     animation: none;
   }
 }

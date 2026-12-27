@@ -42,7 +42,10 @@ export {
 export type {
   ActiveTab,
   AktuelBadge,
+  AktuelDeal,
+  AktuelListResponse,
   AktuelRefreshSummary,
+  AktuelSyncState,
   BackupImportSummary,
   BackupSettings,
   BackupSnapshotMeta,

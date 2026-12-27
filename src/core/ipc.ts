@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AktuelListResponse,
   AktuelRefreshSummary,
   BackupImportSummary,
   BackupSettings,
@@ -10,6 +11,7 @@ import type {
   BasketTemplateView,
   LocationProfile,
   LocationProfileInput,
+  MarketChain,
   OptimizerSettings,
   OptimizerSettingsInput,
   PriceHistorySummary,
@@ -71,6 +73,13 @@ export interface MarketRadarApi {
     maxAgeHours?: number;
   }) => Promise<BasketOptimizationResult>;
   refreshAktuelDeals: (force?: boolean) => Promise<AktuelRefreshSummary>;
+  listAktuelDeals: (chain?: MarketChain) => Promise<AktuelListResponse>;
+  addAktuelDealToBasket: (dealId: string, quantity?: number) => Promise<BasketItem>;
+  addAktuelDealToTemplate: (
+    templateId: string,
+    dealId: string,
+    quantity?: number,
+  ) => Promise<BasketTemplateView>;
   getSyncStatus: () => Promise<SyncStatus>;
   saveSyncConfig: (input: SyncConfigInput) => Promise<SyncStatus>;
   triggerSync: () => Promise<SyncReport>;
@@ -152,6 +161,16 @@ export const tauriApi: MarketRadarApi = {
     }),
   refreshAktuelDeals: (force = false) =>
     invoke<AktuelRefreshSummary>("refresh_aktuel_deals", { force }),
+  listAktuelDeals: (chain) =>
+    invoke<AktuelListResponse>("list_aktuel_deals", { chain: chain ?? null }),
+  addAktuelDealToBasket: (dealId, quantity = 1) =>
+    invoke<BasketItem>("add_aktuel_deal_to_basket", { dealId, quantity }),
+  addAktuelDealToTemplate: (templateId, dealId, quantity = 1) =>
+    invoke<BasketTemplateView>("add_aktuel_deal_to_template", {
+      templateId,
+      dealId,
+      quantity,
+    }),
   getSyncStatus: () => invoke<SyncStatus>("get_sync_status"),
   saveSyncConfig: (input) => invoke<SyncStatus>("save_sync_config", { input }),
   triggerSync: () => invoke<SyncReport>("trigger_sync"),

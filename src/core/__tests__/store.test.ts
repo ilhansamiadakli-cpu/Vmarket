@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { MarketRadarApi } from "../ipc";
 import { MarketRadarStore } from "../store";
 import type {
+  AktuelDeal,
+  AktuelListResponse,
   BasketItem,
   BasketItemView,
   BasketOptimizationResult,
@@ -203,6 +205,45 @@ function makeApi(overrides?: Partial<MarketRadarApi>): MarketRadarApi {
       fromCache: true,
       warnings: [],
     })),
+    listAktuelDeals: vi.fn(
+      async (): Promise<AktuelListResponse> => ({
+        deals: [],
+        syncStates: [],
+      }),
+    ),
+    addAktuelDealToBasket: vi.fn(
+      async (dealId: string, quantity = 1): Promise<BasketItem> => ({
+        id: `b-${dealId}`,
+        productKey: `aktuel:SOK:${dealId}`,
+        quantity,
+        note: null,
+        isChecked: false,
+        sortOrder: 0,
+        createdAt: "2026-12-27T00:00:00Z",
+        updatedAt: "2026-12-27T00:00:00Z",
+      }),
+    ),
+    addAktuelDealToTemplate: vi.fn(
+      async (templateId: string, dealId: string): Promise<BasketTemplateView> => ({
+        id: templateId,
+        name: "Fırsatlar",
+        sortOrder: 0,
+        createdAt: "2026-12-27T00:00:00Z",
+        updatedAt: "2026-12-27T00:00:00Z",
+        items: [
+          {
+            id: "ti-aktuel",
+            templateId,
+            productKey: `aktuel:SOK:${dealId}`,
+            title: "Aktüel Ürün",
+            brand: null,
+            quantity: 1,
+            note: null,
+            sortOrder: 0,
+          },
+        ],
+      }),
+    ),
     getSyncStatus: vi.fn(async () => ({
       configured: false,
       databaseUrlMasked: null,
@@ -672,5 +713,161 @@ describe("MarketRadarStore", () => {
     expect(summary.basketItems).toBe(1);
     expect(store.getState().basketItems).toHaveLength(1);
     expect(api.optimizeBasket).toHaveBeenCalledTimes(1);
+  });
+
+  it("switches to aktuel tab, loads cached deals, and refreshes when empty or forced", async () => {
+    const sampleDeal: AktuelDeal = {
+      id: "migros:2026-12-27:11550470",
+      chain: "MIGROS",
+      sourceAdapter: "migros_aktuel",
+      externalRef: "11550470",
+      title: "Sütaş Pratik Şişe Ayran 1 L",
+      brand: "Sütaş",
+      canonicalName: "sutas pratik sise ayran 1 l",
+      unitType: "MILLILITER",
+      netQuantity: 1000,
+      packCount: 1,
+      promoPriceTry: 54.95,
+      unitPriceTry: 54.95,
+      unitPriceBasis: "L",
+      validFrom: "2026-12-27",
+      validUntil: "2027-01-02",
+      dateLabel: "Migros İndirim",
+      badgeLabel: "Migroskop 54,95 ₺",
+      imageUrl: null,
+      fetchedAt: "2026-12-27T12:00:00Z",
+    };
+
+    let listCalls = 0;
+    const api = makeApi({
+      listAktuelDeals: vi.fn(async (): Promise<AktuelListResponse> => {
+        listCalls += 1;
+        if (listCalls === 1) {
+          return { deals: [], syncStates: [] };
+        }
+        return {
+          deals: [sampleDeal],
+          syncStates: [
+            {
+              sourceAdapter: "migros_aktuel",
+              lastFetchedAt: "2026-12-27T12:00:00Z",
+              expiresAt: "2026-12-27T18:00:00Z",
+              itemCount: 1,
+              lastErrorCode: null,
+            },
+          ],
+        };
+      }),
+      refreshAktuelDeals: vi.fn(async () => ({
+        fetchedCount: 1,
+        cachedCount: 1,
+        fromCache: false,
+        warnings: [
+          {
+            code: "NET_TIMEOUT" as const,
+            message: "sok timeout",
+            retryable: true,
+            source: "sok_aktuel",
+          },
+        ],
+      })),
+    });
+
+    const store = new MarketRadarStore(api, { debounceMs: 5 });
+    store.setActiveTab("aktuel");
+    expect(store.getState().activeTab).toBe("aktuel");
+
+    // Ilk bos okuma ardindan otomatik refreshAktuelDeals(false) tetiklenir
+    await vi.waitFor(() => {
+      expect(store.getState().aktuelDeals).toHaveLength(1);
+    });
+    expect(api.refreshAktuelDeals).toHaveBeenCalledWith(false);
+    expect(store.getState().aktuelSyncStates).toHaveLength(1);
+    expect(store.getState().aktuelNotice).toContain("Bazı aktüel kaynakları");
+
+    // Zorla yenileme
+    await store.refreshAktuelDeals(true);
+    expect(api.refreshAktuelDeals).toHaveBeenCalledWith(true);
+    expect(store.getState().isRefreshingAktuel).toBe(false);
+  });
+
+  it("updates basket and optimization after addAktuelDealToBasket", async () => {
+    const basketEntry: BasketItemView = {
+      item: {
+        id: "b-aktuel-1",
+        productKey: "aktuel:SOK:867144",
+        quantity: 1,
+        note: null,
+        isChecked: false,
+        sortOrder: 0,
+        createdAt: "2026-12-27T12:00:00Z",
+        updatedAt: "2026-12-27T12:00:00Z",
+      },
+      product: {
+        ...sampleProduct.product,
+        productKey: "aktuel:SOK:867144",
+        title: "Bahs. Whey Protein Tozu 406 g",
+      },
+      offers: [],
+      aktuelBadges: [],
+    };
+    const api = makeApi({
+      listBasketItems: vi.fn(async () => [basketEntry]),
+    });
+    const store = new MarketRadarStore(api, { debounceMs: 5 });
+    await store.bootstrap();
+
+    const ok = await store.addAktuelDealToBasket("sok:2026-12-27:867144", 2);
+    expect(ok).toBe(true);
+    expect(api.addAktuelDealToBasket).toHaveBeenCalledWith("sok:2026-12-27:867144", 2);
+    expect(store.getState().basketItems).toHaveLength(1);
+    expect(store.getState().aktuelProductKeyByDealId["sok:2026-12-27:867144"]).toBe(
+      "aktuel:SOK:sok:2026-12-27:867144",
+    );
+    expect(api.optimizeBasket).toHaveBeenCalled();
+  });
+
+  it("updates templates list after addAktuelDealToTemplate", async () => {
+    const updatedTpl: BasketTemplateView = {
+      id: "tpl-haftalik",
+      name: "Haftalık",
+      sortOrder: 0,
+      createdAt: "2026-12-27T12:00:00Z",
+      updatedAt: "2026-12-27T12:00:00Z",
+      items: [
+        {
+          id: "ti-akt-1",
+          templateId: "tpl-haftalik",
+          productKey: "aktuel:MIGROS:11550470",
+          title: "Sütaş Pratik Şişe Ayran 1 L",
+          brand: "Sütaş",
+          quantity: 1,
+          note: null,
+          sortOrder: 0,
+        },
+      ],
+    };
+    const api = makeApi({
+      addAktuelDealToTemplate: vi.fn(async () => updatedTpl),
+      listBasketTemplates: vi.fn(async () => [updatedTpl]),
+    });
+    const store = new MarketRadarStore(api, { debounceMs: 5 });
+
+    const res = await store.addAktuelDealToTemplate(
+      "tpl-haftalik",
+      "migros:2026-12-27:11550470",
+      1,
+    );
+    expect(res?.id).toBe("tpl-haftalik");
+    expect(api.addAktuelDealToTemplate).toHaveBeenCalledWith(
+      "tpl-haftalik",
+      "migros:2026-12-27:11550470",
+      1,
+    );
+    expect(store.getState().templates).toHaveLength(1);
+    expect(store.getState().templates[0].items[0].productKey).toBe("aktuel:MIGROS:11550470");
+    expect(store.getState().aktuelProductKeyByDealId["migros:2026-12-27:11550470"]).toBe(
+      "aktuel:MIGROS:11550470",
+    );
   });
 });

@@ -6,7 +6,8 @@ import {
   sortProducts,
   tauriApi,
 } from "../core";
-import type { MarketRadarState } from "../core";
+import type { ActiveTab, MarketRadarState } from "../core";
+import { AktuelView } from "./components/AktuelView";
 import { BasketOptimizationPanel } from "./components/BasketOptimizationPanel";
 import { BasketTemplatesBar } from "./components/BasketTemplatesBar";
 import { BasketView } from "./components/BasketView";
@@ -17,6 +18,7 @@ import {
   IconRefresh,
   IconSearch,
   IconSun,
+  IconTag,
 } from "./components/Icons";
 import { LocationSwitcher } from "./components/LocationSwitcher";
 import { ProductDetailPanel } from "./components/ProductDetailPanel";
@@ -103,6 +105,12 @@ export function App() {
         setMobileDetailOpen(false);
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && e.key === "3") {
+        e.preventDefault();
+        store.setActiveTab("aktuel");
+        setMobileDetailOpen(false);
+        return;
+      }
 
       if (e.key === "/" && !isInputFocused) {
         e.preventDefault();
@@ -186,9 +194,12 @@ export function App() {
     state.isBootstrapping ||
     state.isOptimizing ||
     state.isRefreshingBasket ||
+    state.isRefreshingAktuel ||
+    state.isLoadingAktuel ||
     state.isSyncing;
 
   const basketCount = state.basketItems.length;
+  const aktuelCount = state.aktuelDeals.length;
 
   const handleSelectProduct = (productKey: string) => {
     void store.selectProduct(productKey);
@@ -208,7 +219,7 @@ export function App() {
     setMobileDetailOpen(false);
   };
 
-  const handleSwitchTab = (tab: "search" | "basket") => {
+  const handleSwitchTab = (tab: ActiveTab) => {
     store.setActiveTab(tab);
     setMobileDetailOpen(false);
   };
@@ -255,6 +266,16 @@ export function App() {
             <IconBasket size={14} />
             <span>Market Defteri</span>
             {basketCount > 0 && <span className="nav-count">{basketCount}</span>}
+          </button>
+          <button
+            type="button"
+            className={`nav-tab ${state.activeTab === "aktuel" ? "is-active" : ""}`}
+            aria-current={state.activeTab === "aktuel" ? "page" : undefined}
+            onClick={() => handleSwitchTab("aktuel")}
+          >
+            <IconTag size={14} />
+            <span>Aktüel</span>
+            {aktuelCount > 0 && <span className="nav-count">{aktuelCount}</span>}
           </button>
         </nav>
 
@@ -419,7 +440,7 @@ export function App() {
             />
           </section>
         </main>
-      ) : (
+      ) : state.activeTab === "basket" ? (
         <main className={`workspace workspace-basket mobile-view-${basketMobileView}`}>
           <div className="mobile-basket-toggle" role="tablist" aria-label="Market Defteri görünümü">
             <button
@@ -481,6 +502,29 @@ export function App() {
             />
           </section>
         </main>
+      ) : (
+        <AktuelView
+          deals={state.aktuelDeals}
+          syncStates={state.aktuelSyncStates}
+          basketItems={state.basketItems}
+          templates={state.templates}
+          aktuelProductKeyByDealId={state.aktuelProductKeyByDealId}
+          isLoading={state.isLoadingAktuel}
+          isRefreshing={state.isRefreshingAktuel}
+          isWebPreview={state.isWebPreview}
+          error={state.aktuelError}
+          notice={state.aktuelNotice}
+          onRefresh={() => store.refreshAktuelDeals(true)}
+          onAddToBasket={(dealId) => store.addAktuelDealToBasket(dealId, 1)}
+          onUpdateBasketItem={(input) => store.updateBasketItem(input)}
+          onRemoveBasketItem={(itemId) => store.removeBasketItem(itemId)}
+          onAddToTemplate={(templateId, dealId) =>
+            store.addAktuelDealToTemplate(templateId, dealId, 1)
+          }
+          onRemoveTemplateItem={(templateId, productKey) =>
+            store.removeTemplateItem(templateId, productKey)
+          }
+        />
       )}
 
       <nav className="mobile-bottom-nav" aria-label="Alt gezinme">
@@ -501,6 +545,15 @@ export function App() {
         >
           <IconBasket size={16} />
           <span>Defter{basketCount > 0 ? ` (${basketCount})` : ""}</span>
+        </button>
+        <button
+          type="button"
+          className={`mobile-nav-btn ${state.activeTab === "aktuel" ? "is-active" : ""}`}
+          aria-current={state.activeTab === "aktuel" ? "page" : undefined}
+          onClick={() => handleSwitchTab("aktuel")}
+        >
+          <IconTag size={15} />
+          <span>Aktüel{aktuelCount > 0 ? ` (${aktuelCount})` : ""}</span>
         </button>
       </nav>
     </div>

@@ -4,7 +4,7 @@ export type MarketChain = "A101" | "BIM" | "SOK" | "MIGROS";
 export type UnitType = "GRAM" | "MILLILITER" | "PIECE" | "UNKNOWN";
 export type UnitPriceBasis = "KG" | "L" | "PIECE";
 export type SearchSortMode = "UNIT_PRICE_ASC" | "PACK_PRICE_ASC" | "RELEVANCE";
-export type ActiveTab = "search" | "basket";
+export type ActiveTab = "search" | "basket" | "aktuel";
 export type RecommendedMode = "SINGLE" | "SPLIT";
 
 export interface LocationProfile {
@@ -208,6 +208,41 @@ export interface BasketOptimizationResult {
   singleStorePlans: BasketPlan[];
   bestSplitPlan: BasketPlan | null;
   warnings: AppError[];
+}
+
+export interface AktuelDeal {
+  id: string;
+  chain: MarketChain;
+  sourceAdapter: string;
+  externalRef: string;
+  title: string;
+  brand: string | null;
+  canonicalName: string;
+  unitType: UnitType;
+  netQuantity: number | null;
+  packCount: number;
+  promoPriceTry: number;
+  unitPriceTry: number | null;
+  unitPriceBasis: UnitPriceBasis | null;
+  validFrom: string;
+  validUntil: string | null;
+  dateLabel: string;
+  badgeLabel: string;
+  imageUrl: string | null;
+  fetchedAt: string;
+}
+
+export interface AktuelSyncState {
+  sourceAdapter: string;
+  lastFetchedAt: string;
+  expiresAt: string;
+  itemCount: number;
+  lastErrorCode: string | null;
+}
+
+export interface AktuelListResponse {
+  deals: AktuelDeal[];
+  syncStates: AktuelSyncState[];
 }
 
 export interface AktuelRefreshSummary {

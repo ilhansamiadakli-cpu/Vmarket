@@ -1,8 +1,12 @@
 import { getErrorLabelTr, isAppError } from "./errors";
 import type { AppError } from "./errors";
 import type { HealthStatus, MarketRadarApi } from "./ipc";
+import { foldTurkish } from "./locations";
 import type {
   ActiveTab,
+  AktuelDeal,
+  AktuelListResponse,
+  AktuelSyncState,
   BackupImportSummary,
   BackupSettings,
   BackupSnapshotMeta,
@@ -43,7 +47,13 @@ export interface MarketRadarState {
   optimization: BasketOptimizationResult | null;
   isOptimizing: boolean;
   isRefreshingBasket: boolean;
+  aktuelDeals: AktuelDeal[];
+  aktuelSyncStates: AktuelSyncState[];
+  aktuelProductKeyByDealId: Record<string, string>;
+  isLoadingAktuel: boolean;
   isRefreshingAktuel: boolean;
+  aktuelError: string | null;
+  aktuelNotice: string | null;
   syncStatus: SyncStatus | null;
   isSyncing: boolean;
   syncNotice: string | null;
@@ -104,7 +114,13 @@ export function createInitialState(isWebPreview: boolean): MarketRadarState {
     optimization: null,
     isOptimizing: false,
     isRefreshingBasket: false,
+    aktuelDeals: [],
+    aktuelSyncStates: [],
+    aktuelProductKeyByDealId: {},
+    isLoadingAktuel: false,
     isRefreshingAktuel: false,
+    aktuelError: null,
+    aktuelNotice: null,
     syncStatus: null,
     isSyncing: false,
     syncNotice: null,
@@ -177,6 +193,7 @@ export class MarketRadarStore {
         syncStatus,
         backupSnapshots,
         backupSettings,
+        aktuelResponse,
       ] = await Promise.all([
         this.api.healthCheck(),
         this.api.listLocationProfiles(),
@@ -200,6 +217,13 @@ export class MarketRadarStore {
               maxSnapshots: 10,
             }) satisfies BackupSettings,
         ),
+        this.api.listAktuelDeals().catch(
+          () =>
+            ({
+              deals: [],
+              syncStates: [],
+            }) satisfies AktuelListResponse,
+        ),
       ]);
       const activeProfile = profiles.find((p) => p.isActive) ?? profiles[0] ?? null;
       this.emit({
@@ -213,11 +237,13 @@ export class MarketRadarStore {
         syncStatus,
         backupSnapshots,
         backupSettings,
+        aktuelDeals: aktuelResponse.deals,
+        aktuelSyncStates: aktuelResponse.syncStates,
         isBootstrapping: false,
       });
 
       // Haftalik aktuel yenileme ve gunluk oto-yedek arka planda sessiz (UI bloklamaz)
-      void this.refreshAktuel(false);
+      void this.refreshAktuelDeals(false);
       void this.runAutoBackupIfDue();
       if (activeProfile && basketItems.length > 0) {
         void this.optimizeBasket();
@@ -240,6 +266,8 @@ export class MarketRadarStore {
       if (this.state.activeProfile) {
         void this.refreshBasketPrices(false, 6);
       }
+    } else if (tab === "aktuel" && !this.state.isWebPreview) {
+      void this.loadAktuelDeals(true);
     }
   }
 
@@ -663,17 +691,123 @@ export class MarketRadarStore {
     }
   }
 
-  async refreshAktuel(force = false): Promise<void> {
+  async loadAktuelDeals(refreshIfEmpty = false): Promise<void> {
+    if (this.state.isWebPreview) {
+      return;
+    }
+    this.emit({ isLoadingAktuel: true, aktuelError: null });
+    try {
+      const response = await this.api.listAktuelDeals();
+      this.emit({
+        aktuelDeals: response.deals,
+        aktuelSyncStates: response.syncStates,
+        isLoadingAktuel: false,
+      });
+      if (refreshIfEmpty && response.deals.length === 0 && !this.state.isRefreshingAktuel) {
+        void this.refreshAktuelDeals(false);
+      }
+    } catch (err) {
+      const banner = toBanner(err);
+      this.emit({
+        isLoadingAktuel: false,
+        aktuelError: banner.message,
+      });
+    }
+  }
+
+  async refreshAktuelDeals(force = false): Promise<void> {
     if (this.state.isWebPreview || this.state.isRefreshingAktuel) {
       return;
     }
-    this.emit({ isRefreshingAktuel: true });
+    this.emit({
+      isRefreshingAktuel: true,
+      aktuelError: null,
+      aktuelNotice: null,
+    });
     try {
-      await this.api.refreshAktuelDeals(force);
-      this.emit({ isRefreshingAktuel: false });
-    } catch {
-      // Aktuel yenilemesi ikincildir; hata banner'iyla aramayi bolmez.
-      this.emit({ isRefreshingAktuel: false });
+      const summary = await this.api.refreshAktuelDeals(force);
+      const response = await this.api.listAktuelDeals();
+      const notice =
+        summary.warnings.length > 0
+          ? "Bazı aktüel kaynakları yanıt vermedi; ulaşılabilen fırsatlar güncellendi."
+          : null;
+      this.emit({
+        aktuelDeals: response.deals,
+        aktuelSyncStates: response.syncStates,
+        isRefreshingAktuel: false,
+        aktuelNotice: notice,
+      });
+    } catch (err) {
+      const banner = toBanner(err);
+      this.emit({
+        isRefreshingAktuel: false,
+        aktuelError: force ? banner.message : null,
+      });
+    }
+  }
+
+  async refreshAktuel(force = false): Promise<void> {
+    return this.refreshAktuelDeals(force);
+  }
+
+  async addAktuelDealToBasket(dealId: string, quantity = 1): Promise<boolean> {
+    if (this.state.isWebPreview) {
+      return false;
+    }
+    try {
+      const added = await this.api.addAktuelDealToBasket(dealId, quantity);
+      this.emit({
+        aktuelProductKeyByDealId: {
+          ...this.state.aktuelProductKeyByDealId,
+          [dealId]: added.productKey,
+        },
+      });
+      await this.refreshBasketAndOptimize();
+      void this.refreshTopQueries();
+      this.scheduleBackgroundSync();
+      return true;
+    } catch (err) {
+      this.emit({ errorBanner: toBanner(err) });
+      return false;
+    }
+  }
+
+  async addAktuelDealToTemplate(
+    templateId: string,
+    dealId: string,
+    quantity = 1,
+  ): Promise<BasketTemplateView | null> {
+    if (this.state.isWebPreview) {
+      return null;
+    }
+    const prevTpl = this.state.templates.find((t) => t.id === templateId);
+    const prevKeys = new Set((prevTpl?.items ?? []).map((i) => i.productKey));
+    try {
+      const updated = await this.api.addAktuelDealToTemplate(templateId, dealId, quantity);
+      const templates = await this.api.listBasketTemplates();
+      const deal = this.state.aktuelDeals.find((d) => d.id === dealId);
+      const syntheticKey = deal
+        ? `aktuel:${deal.chain}:${foldTurkish(deal.externalRef).replace(/\s+/g, "-")}`
+        : null;
+      const matchedItem =
+        updated.items.find((i) => !prevKeys.has(i.productKey)) ??
+        (syntheticKey ? updated.items.find((i) => i.productKey === syntheticKey) : undefined) ??
+        (deal
+          ? updated.items.find((i) => foldTurkish(i.title) === deal.canonicalName)
+          : undefined);
+
+      const aktuelProductKeyByDealId = matchedItem
+        ? {
+            ...this.state.aktuelProductKeyByDealId,
+            [dealId]: matchedItem.productKey,
+          }
+        : this.state.aktuelProductKeyByDealId;
+
+      this.emit({ templates, aktuelProductKeyByDealId, errorBanner: null });
+      return updated;
+    } catch (err) {
+      this.emit({ errorBanner: toBanner(err) });
+      return null;
     }
   }
 
