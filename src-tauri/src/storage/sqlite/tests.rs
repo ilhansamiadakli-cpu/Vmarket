@@ -1479,3 +1479,124 @@
         assert_eq!(basket[0].item.id, "bi-new");
         assert_eq!(basket[0].item.quantity, 2);
     }
+
+    #[test]
+    fn concurrent_sqlite_open_does_not_race_migrations() {
+        let dir = tempdir().expect("tempdir");
+
+        for iter in 0..5 {
+            let db_path = dir.path().join(format!("concurrent-open-{iter}.db"));
+            let barrier = Arc::new(std::sync::Barrier::new(6));
+            let mut handles = Vec::with_capacity(6);
+
+            for _ in 0..6 {
+                let path = db_path.clone();
+                let b = Arc::clone(&barrier);
+                handles.push(std::thread::spawn(move || {
+                    b.wait();
+                    SqliteRepository::open(&path)
+                }));
+            }
+
+            let mut results = Vec::with_capacity(6);
+            for handle in handles {
+                let res = handle.join().expect("thread join");
+                results.push(res);
+            }
+
+            for (idx, res) in results.iter().enumerate() {
+                assert!(
+                    res.is_ok(),
+                    "iterasyon {iter}, thread {idx} SqliteRepository::open basarisiz oldu: {:?}",
+                    res.as_ref().err()
+                );
+            }
+
+            let conn = Connection::open(&db_path).expect("verify conn");
+            let mut stmt = conn
+                .prepare("SELECT version FROM schema_migrations ORDER BY version ASC")
+                .expect("prepare migrations");
+            let versions: Vec<i64> = stmt
+                .query_map([], |row| row.get::<_, i64>(0))
+                .expect("query versions")
+                .map(|r| r.expect("version row"))
+                .collect();
+            assert_eq!(
+                versions,
+                vec![1, 2, 3, 4, 5, 6, 7],
+                "iterasyon {iter}: 1..=7 migration surumleri eksiksiz kayitli olmali"
+            );
+        }
+    }
+
+    #[test]
+    fn opening_database_from_newer_schema_version_fails_safely() {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("future-schema.db");
+
+        {
+            let _repo = SqliteRepository::open(&db_path).expect("initial open");
+        }
+
+        {
+            let raw = Connection::open(&db_path).expect("raw open");
+            raw.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (99, ?1)",
+                params![now_rfc3339()],
+            )
+            .expect("insert future version 99");
+        }
+
+        let reopened = SqliteRepository::open(&db_path);
+        let err = match reopened {
+            Ok(_) => panic!("gelecek sema surumune (v99) sahip DB sessizce acilmamali"),
+            Err(err) => err,
+        };
+        assert!(
+            !err.retryable,
+            "sema downgrade hatasi retryable=false olmali"
+        );
+    }
+
+    #[test]
+    fn failed_migration_rolls_back_without_recording_version() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+        SqliteRepository::apply_migration(&conn, 1, SCHEMA_0001_SQL).expect("m1");
+
+        let outcome = SqliteRepository::apply_migration(
+            &conn,
+            99,
+            "CREATE TABLE partial_should_rollback (id TEXT PRIMARY KEY); SELECT * FROM nonexistent_table_boom;",
+        );
+        assert!(
+            outcome.is_err(),
+            "hatali migration Err dondurmeli"
+        );
+
+        let recorded: Option<i64> = conn
+            .query_row(
+                "SELECT version FROM schema_migrations WHERE version = 99",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .expect("query schema_migrations");
+        assert!(
+            recorded.is_none(),
+            "basarisiz migration schema_migrations tablosuna yazilmamali"
+        );
+
+        let leaked_table: Option<String> = conn
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'partial_should_rollback'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .expect("query sqlite_master");
+        assert!(
+            leaked_table.is_none(),
+            "basarisiz migration icindeki CREATE TABLE rollback ile geri alinmali"
+        );
+    }

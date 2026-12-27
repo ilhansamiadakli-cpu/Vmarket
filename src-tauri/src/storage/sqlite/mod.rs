@@ -26,6 +26,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 const SQLITE_IN_CHUNK_SIZE: usize = 500;
+const CURRENT_SCHEMA_VERSION: i64 = 7;
 
 pub(super) const SCHEMA_0001_SQL: &str = include_str!("../../../migrations/0001_initial_schema.sql");
 pub(super) const SCHEMA_0002_SQL: &str = include_str!("../../../migrations/0002_basket_and_aktuel.sql");
@@ -71,14 +72,93 @@ impl SqliteRepository {
         })
     }
 
+    fn is_sqlite_busy(err: &rusqlite::Error) -> bool {
+        matches!(
+            err,
+            rusqlite::Error::SqliteFailure(ffi_err, _)
+                if ffi_err.code == rusqlite::ErrorCode::DatabaseBusy
+                    || ffi_err.code == rusqlite::ErrorCode::DatabaseLocked
+        )
+    }
+
+    fn enable_wal_with_retry(conn: &Connection) -> Result<(), AppError> {
+        for attempt in 0..50 {
+            match conn.execute_batch("PRAGMA journal_mode = WAL;") {
+                Ok(()) => return Ok(()),
+                Err(err) if Self::is_sqlite_busy(&err) && attempt < 49 => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(err) => return Err(map_db_err(err)),
+            }
+        }
+        Ok(())
+    }
+
+    fn ensure_schema_migrations_table(conn: &Connection) -> Result<(), AppError> {
+        for attempt in 0..50 {
+            let exists: Result<Option<i64>, rusqlite::Error> = conn
+                .query_row(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional();
+            match exists {
+                Ok(Some(_)) => return Ok(()),
+                Ok(None) => {}
+                Err(err) if Self::is_sqlite_busy(&err) && attempt < 49 => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                }
+                Err(err) => return Err(map_db_err(err)),
+            }
+
+            match conn.execute(
+                "CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                )",
+                [],
+            ) {
+                Ok(_) => return Ok(()),
+                Err(err) if Self::is_sqlite_busy(&err) && attempt < 49 => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(err) => return Err(map_db_err(err)),
+            }
+        }
+        Ok(())
+    }
+
     fn init_connection(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
+            "PRAGMA busy_timeout = 5000;
              PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;
              PRAGMA synchronous = NORMAL;",
         )
         .map_err(map_db_err)?;
+
+        Self::enable_wal_with_retry(conn)?;
+        Self::ensure_schema_migrations_table(conn)?;
+
+        let max_version: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(map_db_err)?;
+
+        if max_version > CURRENT_SCHEMA_VERSION {
+            return Err(AppError::new(
+                ErrorCode::SyncDeferred,
+                format!(
+                    "Yerel veritabani daha yeni bir sema surumune ait (v{max_version} > desteklenen v{CURRENT_SCHEMA_VERSION}); lutfen uygulamayi guncelleyin"
+                ),
+                false,
+            )
+            .with_source("sqlite"));
+        }
 
         Self::apply_migration(conn, 1, SCHEMA_0001_SQL)?;
         Self::apply_migration(conn, 2, SCHEMA_0002_SQL)?;
@@ -92,15 +172,9 @@ impl SqliteRepository {
     }
 
     pub(super) fn apply_migration(conn: &Connection, version: i64, sql: &str) -> Result<(), AppError> {
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS schema_migrations (
-                version INTEGER PRIMARY KEY,
-                applied_at TEXT NOT NULL
-            )",
-            [],
-        )
-        .map_err(map_db_err)?;
+        Self::ensure_schema_migrations_table(conn)?;
 
+        // Hizli yol: migration zaten uygulanmissa yazma kilidi almadan don
         let applied: Option<i64> = conn
             .query_row(
                 "SELECT version FROM schema_migrations WHERE version = ?1",
@@ -110,22 +184,38 @@ impl SqliteRepository {
             .optional()
             .map_err(map_db_err)?;
 
-        if applied.is_none() {
-            conn.execute_batch("BEGIN IMMEDIATE").map_err(map_db_err)?;
-            let outcome = (|| -> Result<(), AppError> {
-                conn.execute_batch(sql).map_err(map_db_err)?;
-                conn.execute(
-                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                    params![version, now_rfc3339()],
+        if applied.is_some() {
+            return Ok(());
+        }
+
+        conn.execute_batch("BEGIN IMMEDIATE").map_err(map_db_err)?;
+        let outcome = (|| -> Result<(), AppError> {
+            // Double-checked locking: yazma kilidi altinda tekrar kontrol et
+            let already_applied: Option<i64> = conn
+                .query_row(
+                    "SELECT version FROM schema_migrations WHERE version = ?1",
+                    params![version],
+                    |row| row.get(0),
                 )
+                .optional()
                 .map_err(map_db_err)?;
+            if already_applied.is_some() {
                 conn.execute_batch("COMMIT").map_err(map_db_err)?;
-                Ok(())
-            })();
-            if let Err(err) = outcome {
-                let _ = conn.execute_batch("ROLLBACK");
-                return Err(err);
+                return Ok(());
             }
+
+            conn.execute_batch(sql).map_err(map_db_err)?;
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                params![version, now_rfc3339()],
+            )
+            .map_err(map_db_err)?;
+            conn.execute_batch("COMMIT").map_err(map_db_err)?;
+            Ok(())
+        })();
+        if let Err(err) = outcome {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(err);
         }
 
         Ok(())
