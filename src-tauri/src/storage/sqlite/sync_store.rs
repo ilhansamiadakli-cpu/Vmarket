@@ -520,29 +520,56 @@ impl SqliteRepository {
                     .map_err(map_db_err)?;
 
                 if let Some((existing_id, existing_updated)) = existing_by_key {
-                    if existing_id != bi.id && existing_updated > bi.updated_at {
-                        continue;
+                    if existing_id != bi.id {
+                        if (bi.updated_at.as_str(), bi.id.as_str())
+                            < (existing_updated.as_str(), existing_id.as_str())
+                        {
+                            continue;
+                        }
+                        let rows = tx
+                            .execute(
+                                "UPDATE basket_items
+                                 SET id = ?2,
+                                     quantity = ?3,
+                                     note = ?4,
+                                     is_checked = ?5,
+                                     sort_order = ?6,
+                                     updated_at = ?7
+                                 WHERE id = ?1",
+                                params![
+                                    existing_id,
+                                    bi.id,
+                                    i64::from(bi.quantity.clamp(1, 99)),
+                                    bi.note,
+                                    if bi.is_checked { 1 } else { 0 },
+                                    bi.sort_order,
+                                    bi.updated_at
+                                ],
+                            )
+                            .map_err(map_db_err)?;
+                        applied += rows;
+                    } else {
+                        let rows = tx
+                            .execute(
+                                "UPDATE basket_items
+                                 SET quantity = ?2,
+                                     note = ?3,
+                                     is_checked = ?4,
+                                     sort_order = ?5,
+                                     updated_at = ?6
+                                 WHERE id = ?1 AND updated_at <= ?6",
+                                params![
+                                    existing_id,
+                                    i64::from(bi.quantity.clamp(1, 99)),
+                                    bi.note,
+                                    if bi.is_checked { 1 } else { 0 },
+                                    bi.sort_order,
+                                    bi.updated_at
+                                ],
+                            )
+                            .map_err(map_db_err)?;
+                        applied += rows;
                     }
-                    let rows = tx
-                        .execute(
-                            "UPDATE basket_items
-                             SET quantity = ?2,
-                                 note = ?3,
-                                 is_checked = ?4,
-                                 sort_order = ?5,
-                                 updated_at = ?6
-                             WHERE id = ?1 AND updated_at <= ?6",
-                            params![
-                                existing_id,
-                                i64::from(bi.quantity.clamp(1, 99)),
-                                bi.note,
-                                if bi.is_checked { 1 } else { 0 },
-                                bi.sort_order,
-                                bi.updated_at
-                            ],
-                        )
-                        .map_err(map_db_err)?;
-                    applied += rows;
                 } else {
                     let rows = tx
                         .execute(

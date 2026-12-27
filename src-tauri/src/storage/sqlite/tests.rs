@@ -1414,3 +1414,68 @@
             .expect("sepette/sablonda olmayan top_query yedek sonrasi korunmali");
         assert_eq!(found.canonical_product_key.as_deref(), Some("p-top-only"));
     }
+
+    #[tokio::test]
+    async fn same_second_delete_and_readd_preserves_readded_basket_item_on_peer() {
+        use crate::domain::models::SyncTombstone;
+
+        let repo_b = SqliteRepository::open_in_memory().expect("db b");
+        let t1 = "2026-12-27T10:00:00Z".to_string();
+        let t2 = "2026-12-27T10:05:00Z".to_string();
+
+        let mut prod = sample_product("p-sut", "Sütaş Tam Yağlı Süt 1 L");
+        prod.first_seen_at = t1.clone();
+        prod.updated_at = t1.clone();
+
+        // Cihaz B'de T1 zaman damgali bi-old mevcut
+        repo_b
+            .apply_remote_sync_changes(&SyncChangeSet {
+                products: vec![prod.clone()],
+                basket_items: vec![BasketItem {
+                    id: "bi-old".to_string(),
+                    product_key: "p-sut".to_string(),
+                    quantity: 1,
+                    note: None,
+                    is_checked: false,
+                    sort_order: 0,
+                    created_at: t1.clone(),
+                    updated_at: t1,
+                }],
+                ..SyncChangeSet::default()
+            })
+            .await
+            .expect("seed b with bi-old");
+
+        // Cihaz A'dan ayni saniyeli (T2) hem bi-new hem tombstone(bi-old, T2) gelir
+        repo_b
+            .apply_remote_sync_changes(&SyncChangeSet {
+                products: vec![prod],
+                basket_items: vec![BasketItem {
+                    id: "bi-new".to_string(),
+                    product_key: "p-sut".to_string(),
+                    quantity: 2,
+                    note: Some("Yeniden eklendi".to_string()),
+                    is_checked: false,
+                    sort_order: 0,
+                    created_at: t2.clone(),
+                    updated_at: t2.clone(),
+                }],
+                tombstones: vec![SyncTombstone {
+                    entity_type: "basket_item".to_string(),
+                    entity_id: "bi-old".to_string(),
+                    deleted_at: t2,
+                }],
+                ..SyncChangeSet::default()
+            })
+            .await
+            .expect("apply same-second delete+readd");
+
+        let basket = repo_b.list_basket_items(None).await.expect("list b");
+        assert_eq!(
+            basket.len(),
+            1,
+            "ayni saniyede silinip yeniden eklenen urun Cihaz B'de korunmali"
+        );
+        assert_eq!(basket[0].item.id, "bi-new");
+        assert_eq!(basket[0].item.quantity, 2);
+    }

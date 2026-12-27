@@ -7,11 +7,29 @@ use crate::domain::models::{
     LocalBackupPayload, OptimizerSettings, TopQueryItem,
 };
 use crate::error::{AppError, ErrorCode};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const LOCAL_BACKUP_SCHEMA_VERSION: u32 = 1;
 pub const LOCAL_BACKUP_APP_NAME: &str = "Vmarket";
+
+/// Geri yuklenen kaydin updated_at degerinin mevcut bir silme (tombstone) kaydindan
+/// kesin olarak ileri olmasini saglar (ayni saniyede sil + geri yukle yarisini onler).
+fn advance_past_tombstone(base_ts: &str, tomb_deleted_at: Option<&str>) -> String {
+    let Some(tomb) = tomb_deleted_at else {
+        return base_ts.to_string();
+    };
+    if base_ts > tomb {
+        return base_ts.to_string();
+    }
+    DateTime::parse_from_rfc3339(tomb)
+        .map(|dt| {
+            (dt.with_timezone(&Utc) + Duration::seconds(1))
+                .to_rfc3339_opts(SecondsFormat::Secs, true)
+        })
+        .unwrap_or_else(|_| base_ts.to_string())
+}
 
 impl SqliteRepository {
     pub(super) async fn export_local_backup_impl(&self) -> Result<LocalBackupPayload, AppError> {
@@ -230,6 +248,7 @@ impl SqliteRepository {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_db_err)?;
             let is_merge = mode == BackupImportMode::Merge;
+            let restore_now = now_rfc3339();
 
             // 1. Urunler (FK hedefi — ON CONFLICT DO UPDATE, INSERT OR REPLACE kullanilmaz)
             let product_sql = if is_merge {
@@ -338,6 +357,29 @@ impl SqliteRepository {
                 if will_be_active {
                     activated_from_backup = true;
                 }
+                let exists_locally = tx
+                    .query_row(
+                        "SELECT 1 FROM location_profiles WHERE id = ?1",
+                        params![prof.id],
+                        |_| Ok(true),
+                    )
+                    .optional()
+                    .map_err(map_db_err)?
+                    .unwrap_or(false);
+                let effective_updated_at = if !exists_locally {
+                    let tomb_at: Option<String> = tx
+                        .query_row(
+                            "SELECT deleted_at FROM sync_tombstones WHERE entity_type = 'location_profile' AND entity_id = ?1",
+                            params![prof.id],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(map_db_err)?;
+                    let base_ts = std::cmp::max(restore_now.as_str(), prof.updated_at.as_str());
+                    advance_past_tombstone(base_ts, tomb_at.as_deref())
+                } else {
+                    prof.updated_at.clone()
+                };
                 let changed = tx
                     .execute(
                         profile_sql,
@@ -351,11 +393,16 @@ impl SqliteRepository {
                             prof.radius_km.clamp(1.0, 50.0),
                             if will_be_active { 1 } else { 0 },
                             prof.created_at,
-                            prof.updated_at
+                            effective_updated_at
                         ],
                     )
                     .map_err(map_db_err)?;
                 if changed > 0 {
+                    tx.execute(
+                        "DELETE FROM sync_tombstones WHERE entity_type = 'location_profile' AND entity_id = ?1",
+                        params![prof.id],
+                    )
+                    .map_err(map_db_err)?;
                     imported_profiles += 1;
                 }
             }
@@ -377,14 +424,21 @@ impl SqliteRepository {
                     }
                     ids
                 };
-                let deleted_at = now_rfc3339();
+                let restored_ids: HashSet<&str> = payload
+                    .basket_items
+                    .iter()
+                    .map(|item| item.id.as_str())
+                    .collect();
                 for id in existing_ids {
+                    if restored_ids.contains(id.as_str()) {
+                        continue;
+                    }
                     tx.execute(
                         "INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at)
                          VALUES ('basket_item', ?1, ?2)
                          ON CONFLICT(entity_type, entity_id) DO UPDATE SET
                              deleted_at = MAX(sync_tombstones.deleted_at, excluded.deleted_at)",
-                        params![id, deleted_at],
+                        params![id, restore_now],
                     )
                     .map_err(map_db_err)?;
                 }
@@ -420,6 +474,42 @@ impl SqliteRepository {
             };
             let mut imported_basket_items = 0usize;
             for item in &payload.basket_items {
+                let effective_updated_at = if !is_merge {
+                    let tomb_at: Option<String> = tx
+                        .query_row(
+                            "SELECT deleted_at FROM sync_tombstones WHERE entity_type = 'basket_item' AND entity_id = ?1",
+                            params![item.id],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(map_db_err)?;
+                    let base_ts = std::cmp::max(restore_now.as_str(), item.updated_at.as_str());
+                    advance_past_tombstone(base_ts, tomb_at.as_deref())
+                } else {
+                    let exists_by_key = tx
+                        .query_row(
+                            "SELECT 1 FROM basket_items WHERE product_key = ?1",
+                            params![item.product_key],
+                            |_| Ok(true),
+                        )
+                        .optional()
+                        .map_err(map_db_err)?
+                        .unwrap_or(false);
+                    if !exists_by_key {
+                        let tomb_at: Option<String> = tx
+                            .query_row(
+                                "SELECT deleted_at FROM sync_tombstones WHERE entity_type = 'basket_item' AND entity_id = ?1",
+                                params![item.id],
+                                |row| row.get(0),
+                            )
+                            .optional()
+                            .map_err(map_db_err)?;
+                        let base_ts = std::cmp::max(restore_now.as_str(), item.updated_at.as_str());
+                        advance_past_tombstone(base_ts, tomb_at.as_deref())
+                    } else {
+                        item.updated_at.clone()
+                    }
+                };
                 let changed = tx
                     .execute(
                         basket_sql,
@@ -431,7 +521,7 @@ impl SqliteRepository {
                             if item.is_checked { 1 } else { 0 },
                             item.sort_order,
                             item.created_at,
-                            item.updated_at
+                            effective_updated_at
                         ],
                     )
                     .map_err(map_db_err)?;

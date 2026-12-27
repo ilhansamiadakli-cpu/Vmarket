@@ -2254,4 +2254,249 @@ mod tests {
             .expect("second sync idempotent");
         assert_eq!(second.status.last_error_code, None);
     }
+
+    #[tokio::test]
+    async fn restored_deleted_basket_item_syncs_to_peer_and_survives_remote_tombstone() {
+        use crate::services::backup::BackupService;
+
+        let dir_a = tempdir().expect("dir a");
+        let dir_b = tempdir().expect("dir b");
+        let dir_c = tempdir().expect("dir c");
+        let repo_a = Arc::new(SqliteRepository::open_in_memory().expect("db a"));
+        let repo_b = Arc::new(SqliteRepository::open_in_memory().expect("db b"));
+        let repo_c = Arc::new(SqliteRepository::open_in_memory().expect("db c"));
+        let remote = Arc::new(InMemoryRemoteTransport::new());
+
+        let svc_a = configured_service(repo_a.clone(), dir_a.path(), remote.clone()).await;
+        let svc_b = configured_service(repo_b.clone(), dir_b.path(), remote.clone()).await;
+        let svc_c = configured_service(repo_c.clone(), dir_c.path(), remote.clone()).await;
+        let backup_a = BackupService::new(repo_a.clone(), dir_a.path());
+
+        let t1 = "2026-12-27T10:00:00Z".to_string();
+        repo_a
+            .apply_remote_sync_changes(&SyncChangeSet {
+                products: vec![Product {
+                    product_key: "p-restore".to_string(),
+                    barcode: None,
+                    title: "Sütaş Tam Yağlı Süt 1 L".to_string(),
+                    brand: Some("Sütaş".to_string()),
+                    canonical_name: fold_turkish_ascii("Sütaş Tam Yağlı Süt 1 L"),
+                    canonical_category: Some("Süt".to_string()),
+                    unit_type: UnitType::Milliliter,
+                    net_quantity: Some(1000.0),
+                    pack_count: 1,
+                    image_url: None,
+                    source_adapter: "marketfiyati".to_string(),
+                    first_seen_at: t1.clone(),
+                    updated_at: t1.clone(),
+                }],
+                basket_items: vec![BasketItem {
+                    id: "bi-restore-1".to_string(),
+                    product_key: "p-restore".to_string(),
+                    quantity: 2,
+                    note: Some("Yedekli".to_string()),
+                    is_checked: false,
+                    sort_order: 0,
+                    created_at: t1.clone(),
+                    updated_at: t1,
+                }],
+                ..SyncChangeSet::default()
+            })
+            .await
+            .expect("seed device a");
+
+        // Snapshot al ve Cihaz B ile senkronla
+        let snap = backup_a
+            .create_snapshot(Some("manual"))
+            .await
+            .expect("create snapshot");
+
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync 1");
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync 1");
+        let b_initial = repo_b.list_basket_items(None).await.expect("b initial");
+        assert_eq!(b_initial.len(), 1);
+        assert_eq!(b_initial[0].item.id, "bi-restore-1");
+
+        // Cihaz A kalemi siler ve her iki cihaz senkronlar -> Turso'da tombstone olusur, Cihaz B'den silinir
+        repo_a
+            .remove_basket_item("bi-restore-1")
+            .await
+            .expect("remove on a");
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync after delete");
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync after delete");
+        assert!(
+            repo_b
+                .list_basket_items(None)
+                .await
+                .expect("b empty after delete")
+                .is_empty(),
+            "silme Cihaz B'ye yayilmali"
+        );
+
+        // Cihaz A snapshot'i geri yukler ve her iki cihaz tekrar sync_now() calistirir
+        backup_a
+            .restore_snapshot(&snap.id)
+            .await
+            .expect("restore snapshot");
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync after restore");
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync after restore");
+
+        let b_restored = repo_b.list_basket_items(None).await.expect("b restored");
+        assert_eq!(
+            b_restored.len(),
+            1,
+            "Cihaz B geri yuklenen sepet kalemini almali"
+        );
+        assert_eq!(b_restored[0].item.id, "bi-restore-1");
+
+        // Temiz Cihaz C last_pulled_rev = 0 ile cektiginde uzak tombstone geri yuklenen kalemi silmemeli
+        assert_eq!(
+            repo_c
+                .get_sync_state()
+                .await
+                .expect("c state")
+                .last_pulled_rev,
+            0
+        );
+        svc_c
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("c full sync");
+        let c_basket = repo_c.list_basket_items(None).await.expect("c basket");
+        assert_eq!(
+            c_basket.len(),
+            1,
+            "temiz Cihaz C cektiginde uzak tombstone geri yuklenen kalemi silmemeli"
+        );
+        assert_eq!(c_basket[0].item.id, "bi-restore-1");
+    }
+
+    #[tokio::test]
+    async fn offline_duplicate_product_add_converges_id_and_propagates_delete() {
+        let dir_a = tempdir().expect("dir a");
+        let dir_b = tempdir().expect("dir b");
+        let repo_a = Arc::new(SqliteRepository::open_in_memory().expect("db a"));
+        let repo_b = Arc::new(SqliteRepository::open_in_memory().expect("db b"));
+        let remote = Arc::new(InMemoryRemoteTransport::new());
+
+        let svc_a = configured_service(repo_a.clone(), dir_a.path(), remote.clone()).await;
+        let svc_b = configured_service(repo_b.clone(), dir_b.path(), remote.clone()).await;
+
+        let t1 = "2026-12-27T10:00:00Z".to_string();
+        let t2 = "2026-12-27T11:00:00Z".to_string();
+
+        let shared_product = Product {
+            product_key: "p-dup".to_string(),
+            barcode: None,
+            title: "Teksüt Kaşar Peyniri 700 g".to_string(),
+            brand: Some("Teksüt".to_string()),
+            canonical_name: fold_turkish_ascii("Teksüt Kaşar Peyniri 700 g"),
+            canonical_category: Some("Peynir".to_string()),
+            unit_type: UnitType::Gram,
+            net_quantity: Some(700.0),
+            pack_count: 1,
+            image_url: None,
+            source_adapter: "marketfiyati".to_string(),
+            first_seen_at: t1.clone(),
+            updated_at: t1.clone(),
+        };
+
+        // Iki cihaz cevrimdisiyken ayni product_key icin farkli id'lerle ekler
+        repo_a
+            .apply_remote_sync_changes(&SyncChangeSet {
+                products: vec![shared_product.clone()],
+                basket_items: vec![BasketItem {
+                    id: "bi-from-a".to_string(),
+                    product_key: "p-dup".to_string(),
+                    quantity: 1,
+                    note: Some("A notu".to_string()),
+                    is_checked: false,
+                    sort_order: 0,
+                    created_at: t1.clone(),
+                    updated_at: t1,
+                }],
+                ..SyncChangeSet::default()
+            })
+            .await
+            .expect("seed a");
+
+        repo_b
+            .apply_remote_sync_changes(&SyncChangeSet {
+                products: vec![shared_product],
+                basket_items: vec![BasketItem {
+                    id: "bi-from-b".to_string(),
+                    product_key: "p-dup".to_string(),
+                    quantity: 3,
+                    note: Some("B notu".to_string()),
+                    is_checked: false,
+                    sort_order: 0,
+                    created_at: t2.clone(),
+                    updated_at: t2,
+                }],
+                ..SyncChangeSet::default()
+            })
+            .await
+            .expect("seed b");
+
+        // Karsilikli senkronizasyon
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync 1");
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync 1");
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync 2");
+
+        let a_after_converge = repo_a.list_basket_items(None).await.expect("a converge");
+        let b_after_converge = repo_b.list_basket_items(None).await.expect("b converge");
+        assert_eq!(a_after_converge.len(), 1);
+        assert_eq!(b_after_converge.len(), 1);
+        assert_eq!(
+            a_after_converge[0].item.id, b_after_converge[0].item.id,
+            "iki cihaz ayni basket_items.id uzerinde yakinsamali"
+        );
+
+        // Cihaz B urunu siler ve senkronlar -> Cihaz A'da da zombi kayit kalmamali
+        repo_b
+            .remove_basket_item(&b_after_converge[0].item.id)
+            .await
+            .expect("b remove");
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync after delete");
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync after delete");
+
+        let a_final = repo_a.list_basket_items(None).await.expect("a final");
+        assert!(
+            a_final.is_empty(),
+            "Cihaz B sildikten sonra Cihaz A'da zombi sepet kaydi kalmamali"
+        );
+    }
 }
