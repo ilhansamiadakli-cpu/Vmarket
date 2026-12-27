@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help dev test verify apk dmg clean-release clean-all
+.PHONY: help dev dev-mobile test verify apk dmg clean-release clean-all
 
 ANDROID_HOME ?= /opt/homebrew/share/android-commandlinetools
 NDK_HOME ?= $(ANDROID_HOME)/ndk/26.1.10909125
@@ -59,3 +59,7 @@ clean-all: ## Tüm Rust target ve Android build/.gradle önbelleğini temizle (�
 	cargo clean --manifest-path src-tauri/Cargo.toml
 	rm -rf src-tauri/gen/android/app/build src-tauri/gen/android/build src-tauri/gen/android/.gradle
 	@echo "Temizlendi: cargo target ve Android build/.gradle ($(OUT_DIR)/ ve keystore korundu)."
+
+dev-mobile: ## Masaüstünde telefon genişliğinde (390x844) mobil görünüm testi
+	pnpm tauri dev --config '{"app":{"windows":[{"label":"main","title":"Vmarket (Mobile)","width":390,"height":844}]}}'
+

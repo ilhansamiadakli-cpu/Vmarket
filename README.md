@@ -29,7 +29,7 @@ Tüm veriler yerel SQLite (WAL + FTS5) üzerinde tutulur; ağ yokken önbellekte
 
 | Arama, Aktüel Rozet & 30 Günlük Geçmiş | Market Defteri, Şablonlar & Bölünmüş Sepet | Aktüel Sekmesi (BİM · Migros · ŞOK) |
 | :---: | :---: | :---: |
-| ![Arama, Aktüel Rozet ve 30 Günlük Fiyat Geçmişi](docs/mediav2.0/Ekran%20Resmi%202026-12-27%2022.52.15.png) | ![Market Defteri, Şablonlar ve Bölünmüş Sepet Optimizasyonu](docs/mediav2.0/Ekran%20Resmi%202026-12-27%2022.52.36.png) | ![Aktüel Sekmesi: BİM, Migros ve ŞOK Fırsatları](docs/mediav2.0/Ekran%20Resmi%202026-12-27%2022.52.43.png) |
+| ![Arama, Aktüel Rozet ve 30 Günlük Fiyat Geçmişi](docs/mediav2.0/macos-search-v2.png) | ![Market Defteri, Şablonlar ve Bölünmüş Sepet Optimizasyonu](docs/mediav2.0/macos-basket-v2.png) | ![Aktüel Sekmesi: BİM, Migros ve ŞOK Fırsatları](docs/mediav2.0/macos-aktuel-v2.png) |
 
 ### Kullanım Akışı (Demo)
 
@@ -88,7 +88,8 @@ flowchart LR
 ### Kurulum ve Geliştirme
 ```bash
 pnpm install
-make dev          # veya: pnpm tauri dev
+make dev          # Masaüstü geliştirme sunucusu (pnpm tauri dev)
+make dev-mobile   # Masaüstünde telefon genişliği (390x844) mobil görünüm testi
 ```
 
 ### Offline Test ve Doğrulama
