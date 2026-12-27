@@ -112,6 +112,25 @@ impl SearchService {
         raw_query: &str,
         force_refresh: bool,
     ) -> Result<SearchResponse, AppError> {
+        self.search_internal(raw_query, force_refresh, None).await
+    }
+
+    pub async fn search_isolated(
+        &self,
+        raw_query: &str,
+        force_refresh: bool,
+        cancel: CancellationToken,
+    ) -> Result<SearchResponse, AppError> {
+        self.search_internal(raw_query, force_refresh, Some(cancel))
+            .await
+    }
+
+    async fn search_internal(
+        &self,
+        raw_query: &str,
+        force_refresh: bool,
+        external_cancel: Option<CancellationToken>,
+    ) -> Result<SearchResponse, AppError> {
         let trimmed = raw_query.trim();
         let normalized_query = fold_turkish_ascii(trimmed);
         if normalized_query.is_empty() {
@@ -170,7 +189,10 @@ impl SearchService {
             }
         }
 
-        let cancel = self.begin_search_token();
+        let cancel = match external_cancel {
+            Some(token) => token,
+            None => self.begin_search_token(),
+        };
         let (depot_ids, mut warnings) = match self
             .resolve_depots_with_24h_cache(&profile, cancel.clone())
             .await
@@ -491,5 +513,28 @@ mod tests {
 
         let top = repo.get_top_queries(20).await.expect("top");
         assert!(top.is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_isolated_does_not_cancel_active_search_token() {
+        let (_repo, stub, service) = setup_service().await;
+        let active_token = service.begin_search_token();
+        assert!(!active_token.is_cancelled());
+
+        let isolated_cancel = CancellationToken::new();
+        let res = service
+            .search_isolated("kaşar peyniri", true, isolated_cancel)
+            .await
+            .expect("isolated");
+        assert!(!res.from_cache);
+        assert_eq!(stub.search_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            !active_token.is_cancelled(),
+            "search_isolated aktif arama token'ini iptal etmemeli"
+        );
+
+        // Normal search aktif arama token'ini iptal eder.
+        let _ = service.search("kaşar peyniri", true).await.expect("normal");
+        assert!(active_token.is_cancelled());
     }
 }

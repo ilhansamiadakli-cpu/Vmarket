@@ -365,4 +365,47 @@ describe("MarketRadarStore", () => {
     await store.decrementBasketProduct(sampleProduct.product.productKey);
     expect(api.updateBasketItem).toHaveBeenCalledWith({ itemId: "b-1", quantity: 1 });
   });
+
+  it("triggers silent force=false basket refresh when opening basket tab without surfacing errors", async () => {
+    const basketView: BasketItemView = {
+      item: {
+        id: "b-1",
+        productKey: sampleProduct.product.productKey,
+        quantity: 1,
+        note: null,
+        isChecked: false,
+        sortOrder: 0,
+        createdAt: "2026-12-26T19:00:00Z",
+        updatedAt: "2026-12-26T19:00:00Z",
+      },
+      product: sampleProduct.product,
+      offers: sampleProduct.offers,
+      aktuelBadges: [],
+    };
+    const refreshBasketPrices = vi
+      .fn<MarketRadarApi["refreshBasketPrices"]>()
+      .mockRejectedValueOnce({
+        code: "NET_OFFLINE",
+        message: "offline",
+        retryable: true,
+      });
+    const api = makeApi({
+      listBasketItems: vi.fn(async () => [basketView]),
+      refreshBasketPrices,
+    });
+    const store = new MarketRadarStore(api, { debounceMs: 5 });
+
+    await store.bootstrap();
+    store.setActiveTab("basket");
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(refreshBasketPrices).toHaveBeenCalledWith({
+      force: false,
+      maxAgeHours: 6,
+    });
+    expect(store.getState().errorBanner).toBeNull();
+    expect(store.getState().basketItems).toHaveLength(1);
+    expect(store.getState().isRefreshingBasket).toBe(false);
+  });
 });

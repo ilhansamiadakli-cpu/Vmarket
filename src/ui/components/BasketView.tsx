@@ -154,7 +154,7 @@ export function BasketView({
             disabled={isRefreshing}
           >
             <IconRefresh size={13} />
-            <span>{isRefreshing ? "Güncelleniyor" : "Fiyatları güncelle"}</span>
+            <span>{isRefreshing ? "Güncelleniyor..." : "Fiyatları güncelle"}</span>
           </button>
           {checkedCount > 0 &&
             (confirmClearChecked ? (

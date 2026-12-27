@@ -48,7 +48,10 @@ export interface MarketRadarApi {
   getOptimizerSettings: () => Promise<OptimizerSettings>;
   saveOptimizerSettings: (input: OptimizerSettingsInput) => Promise<OptimizerSettings>;
   optimizeBasket: () => Promise<BasketOptimizationResult>;
-  refreshBasketPrices: () => Promise<BasketOptimizationResult>;
+  refreshBasketPrices: (options?: {
+    force?: boolean;
+    maxAgeHours?: number;
+  }) => Promise<BasketOptimizationResult>;
   refreshAktuelDeals: (force?: boolean) => Promise<AktuelRefreshSummary>;
   getSyncStatus: () => Promise<SyncStatus>;
   saveSyncConfig: (input: SyncConfigInput) => Promise<SyncStatus>;
@@ -93,7 +96,11 @@ export const tauriApi: MarketRadarApi = {
   saveOptimizerSettings: (input) =>
     invoke<OptimizerSettings>("save_optimizer_settings", { input }),
   optimizeBasket: () => invoke<BasketOptimizationResult>("optimize_basket"),
-  refreshBasketPrices: () => invoke<BasketOptimizationResult>("refresh_basket_prices"),
+  refreshBasketPrices: (options) =>
+    invoke<BasketOptimizationResult>("refresh_basket_prices", {
+      force: options?.force ?? true,
+      maxAgeHours: options?.maxAgeHours ?? 6,
+    }),
   refreshAktuelDeals: (force = false) =>
     invoke<AktuelRefreshSummary>("refresh_aktuel_deals", { force }),
   getSyncStatus: () => invoke<SyncStatus>("get_sync_status"),

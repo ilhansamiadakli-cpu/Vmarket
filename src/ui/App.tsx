@@ -431,7 +431,7 @@ export function App() {
                 onUpdate={(input) => store.updateBasketItem(input)}
                 onRemove={(id) => store.removeBasketItem(id)}
                 onClearChecked={() => store.clearCheckedBasketItems()}
-                onRefreshPrices={() => store.refreshBasketPrices()}
+                onRefreshPrices={() => store.refreshBasketPrices(true)}
                 onGoSearch={() => handleSwitchTab("search")}
               />
             </div>

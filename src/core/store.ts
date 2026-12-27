@@ -202,6 +202,9 @@ export class MarketRadarStore {
     this.emit({ activeTab: tab });
     if (tab === "basket" && !this.state.isWebPreview && this.state.basketItems.length > 0) {
       void this.optimizeBasket();
+      if (this.state.activeProfile) {
+        void this.refreshBasketPrices(false, 6);
+      }
     }
   }
 
@@ -222,6 +225,9 @@ export class MarketRadarStore {
         await this.executeSearch(this.state.query, false);
       }
       await this.refreshBasketAndOptimize();
+      if (this.state.activeProfile && this.state.basketItems.length > 0) {
+        void this.refreshBasketPrices(false, 6);
+      }
       this.scheduleBackgroundSync();
       return saved;
     } catch (err) {
@@ -242,6 +248,9 @@ export class MarketRadarStore {
         await this.executeSearch(this.state.query, false);
       }
       await this.refreshBasketAndOptimize();
+      if (this.state.activeProfile && this.state.basketItems.length > 0) {
+        void this.refreshBasketPrices(false, 6);
+      }
       this.scheduleBackgroundSync();
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
@@ -264,6 +273,9 @@ export class MarketRadarStore {
           await this.executeSearch(this.state.query, false);
         }
         await this.refreshBasketAndOptimize();
+        if (this.state.activeProfile && this.state.basketItems.length > 0) {
+          void this.refreshBasketPrices(false, 6);
+        }
       }
       this.scheduleBackgroundSync();
     } catch (err) {
@@ -501,17 +513,28 @@ export class MarketRadarStore {
     }
   }
 
-  async refreshBasketPrices(): Promise<void> {
+  async refreshBasketPrices(force = true, maxAgeHours = 6): Promise<void> {
     if (this.state.isWebPreview || this.state.isRefreshingBasket) {
       return;
     }
-    this.emit({ isRefreshingBasket: true, errorBanner: null });
+    this.emit(
+      force
+        ? { isRefreshingBasket: true, errorBanner: null }
+        : { isRefreshingBasket: true },
+    );
     try {
-      const optimization = await this.api.refreshBasketPrices();
+      const optimization = await this.api.refreshBasketPrices({
+        force,
+        maxAgeHours,
+      });
       const basketItems = await this.api.listBasketItems();
       this.emit({ basketItems, optimization, isRefreshingBasket: false });
     } catch (err) {
-      this.emit({ isRefreshingBasket: false, errorBanner: toBanner(err) });
+      this.emit(
+        force
+          ? { isRefreshingBasket: false, errorBanner: toBanner(err) }
+          : { isRefreshingBasket: false },
+      );
     }
   }
 

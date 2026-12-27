@@ -256,9 +256,14 @@ async fn optimize_basket(
 
 #[tauri::command]
 async fn refresh_basket_prices(
+    force: Option<bool>,
+    max_age_hours: Option<i64>,
     state: State<'_, AppState>,
 ) -> Result<BasketOptimizationResult, AppError> {
-    state.basket.refresh_prices().await
+    state
+        .basket
+        .refresh_prices_with_options(force.unwrap_or(true), max_age_hours.unwrap_or(6))
+        .await
 }
 
 #[tauri::command]

@@ -7,9 +7,14 @@ use crate::error::{AppError, ErrorCode};
 use crate::services::aktuel::AktuelService;
 use crate::services::search::SearchService;
 use crate::storage::StorageRepository;
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use std::collections::HashSet;
 use std::sync::Arc;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+const MAX_CONCURRENT_BASKET_REFRESHES: usize = 3;
 
 pub struct BasketService {
     repo: Arc<dyn StorageRepository>,
@@ -167,6 +172,14 @@ impl BasketService {
     }
 
     pub async fn refresh_prices(&self) -> Result<BasketOptimizationResult, AppError> {
+        self.refresh_prices_with_options(true, 6).await
+    }
+
+    pub async fn refresh_prices_with_options(
+        &self,
+        force: bool,
+        max_age_hours: i64,
+    ) -> Result<BasketOptimizationResult, AppError> {
         let profile = self
             .repo
             .get_active_location_profile()
@@ -180,25 +193,316 @@ impl BasketService {
             })?;
 
         let basket_items = self.repo.list_basket_items(Some(&profile.id)).await?;
-        let mut refresh_warnings = Vec::new();
+        let threshold = Utc::now() - Duration::hours(max_age_hours.clamp(1, 168));
         let mut seen_queries = HashSet::new();
+        let mut titles_to_refresh = Vec::new();
 
         for bitem in &basket_items {
+            if !force && !item_needs_price_refresh(bitem, threshold) {
+                continue;
+            }
             let query = bitem.product.canonical_name.clone();
             if query.is_empty() || !seen_queries.insert(query) {
                 continue;
             }
-            if let Err(err) = self.search.search(&bitem.product.title, true).await {
+            titles_to_refresh.push(bitem.product.title.clone());
+        }
+
+        if titles_to_refresh.is_empty() {
+            return self.optimize().await;
+        }
+
+        let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_BASKET_REFRESHES));
+        let mut join_set = JoinSet::new();
+
+        for title in titles_to_refresh {
+            let sem = Arc::clone(&semaphore);
+            let search = Arc::clone(&self.search);
+            join_set.spawn(async move {
+                let _permit = match sem.acquire_owned().await {
+                    Ok(permit) => permit,
+                    Err(_) => return Ok(()),
+                };
+                search
+                    .search_isolated(&title, true, CancellationToken::new())
+                    .await
+                    .map(|_| ())
+            });
+        }
+
+        let mut refresh_warnings = Vec::new();
+        while let Some(joined) = join_set.join_next().await {
+            if let Ok(Err(err)) = joined {
                 refresh_warnings.push(err);
             }
         }
 
         let mut result = self.optimize().await?;
         for w in refresh_warnings {
-            if !result.warnings.iter().any(|existing| existing.code == w.code && existing.source == w.source) {
+            if !result
+                .warnings
+                .iter()
+                .any(|existing| existing.code == w.code && existing.source == w.source)
+            {
                 result.warnings.push(w);
             }
         }
         Ok(result)
+    }
+}
+
+fn item_needs_price_refresh(bitem: &BasketItemView, threshold: DateTime<Utc>) -> bool {
+    if bitem.offers.is_empty() {
+        return true;
+    }
+    let newest_seen = bitem
+        .offers
+        .iter()
+        .filter_map(|offer| {
+            DateTime::parse_from_rfc3339(&offer.last_seen_at)
+                .ok()
+                .map(|dt| dt.with_timezone(&Utc))
+        })
+        .max();
+
+    match newest_seen {
+        Some(dt) => dt < threshold,
+        None => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapters::{AdapterSearchBatch, MarketSourceAdapter};
+    use crate::domain::models::{
+        LocationProfile, PriceObservation, Product, Store, UnitPriceBasis, UnitType,
+    };
+    use crate::domain::normalizer::fold_turkish_ascii;
+    use crate::storage::sqlite::SqliteRepository;
+    use async_trait::async_trait;
+    use std::sync::Mutex;
+
+    struct RecordingAdapter {
+        queries: Mutex<Vec<String>>,
+    }
+
+    impl RecordingAdapter {
+        fn new() -> Self {
+            Self {
+                queries: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn recorded_queries(&self) -> Vec<String> {
+            self.queries
+                .lock()
+                .map(|guard| guard.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    #[async_trait]
+    impl MarketSourceAdapter for RecordingAdapter {
+        fn source_id(&self) -> &'static str {
+            "recording"
+        }
+
+        async fn fetch_nearest_stores(
+            &self,
+            profile: &LocationProfile,
+            _cancel: CancellationToken,
+        ) -> Result<Vec<Store>, AppError> {
+            Ok(vec![Store {
+                id: "bim-rec-1".to_string(),
+                chain: MarketChain::Bim,
+                branch_name: "Of BIM".to_string(),
+                address: None,
+                latitude: Some(profile.latitude),
+                longitude: Some(profile.longitude),
+                location_profile_id: Some(profile.id.clone()),
+                source_adapter: "recording".to_string(),
+                updated_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+            }])
+        }
+
+        async fn search_by_depots(
+            &self,
+            query: &str,
+            profile: &LocationProfile,
+            _depot_ids: &[String],
+            _cancel: CancellationToken,
+        ) -> Result<AdapterSearchBatch, AppError> {
+            if let Ok(mut guard) = self.queries.lock() {
+                guard.push(query.to_string());
+            }
+            let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+            Ok(AdapterSearchBatch {
+                stores: vec![Store {
+                    id: "bim-rec-1".to_string(),
+                    chain: MarketChain::Bim,
+                    branch_name: "Of BIM".to_string(),
+                    address: None,
+                    latitude: Some(profile.latitude),
+                    longitude: Some(profile.longitude),
+                    location_profile_id: Some(profile.id.clone()),
+                    source_adapter: "recording".to_string(),
+                    updated_at: now,
+                }],
+                products: vec![],
+                observations: vec![],
+                warnings: vec![],
+            })
+        }
+    }
+
+    fn make_product(key: &str, title: &str, now: &str) -> Product {
+        Product {
+            product_key: key.to_string(),
+            barcode: None,
+            title: title.to_string(),
+            brand: None,
+            canonical_name: fold_turkish_ascii(title),
+            canonical_category: Some("Sut".to_string()),
+            unit_type: UnitType::Gram,
+            net_quantity: Some(500.0),
+            pack_count: 1,
+            image_url: None,
+            source_adapter: "recording".to_string(),
+            first_seen_at: now.to_string(),
+            updated_at: now.to_string(),
+        }
+    }
+
+    async fn setup_basket() -> (Arc<SqliteRepository>, Arc<RecordingAdapter>, BasketService) {
+        let repo = Arc::new(SqliteRepository::open_in_memory().expect("db"));
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        repo.upsert_location_profile(LocationProfile {
+            id: "prof-of".to_string(),
+            label: "Trabzon / Of".to_string(),
+            city: "Trabzon".to_string(),
+            district: "Of".to_string(),
+            latitude: 40.9476,
+            longitude: 40.2694,
+            radius_km: 5.0,
+            is_active: true,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        })
+        .await
+        .expect("profile");
+
+        repo.upsert_stores(&[Store {
+            id: "bim-rec-1".to_string(),
+            chain: MarketChain::Bim,
+            branch_name: "Of BIM".to_string(),
+            address: None,
+            latitude: Some(40.9476),
+            longitude: Some(40.2694),
+            location_profile_id: Some("prof-of".to_string()),
+            source_adapter: "recording".to_string(),
+            updated_at: now,
+        }])
+        .await
+        .expect("store");
+
+        let adapter = Arc::new(RecordingAdapter::new());
+        let search = Arc::new(SearchService::new(repo.clone(), vec![adapter.clone()]));
+        let basket = BasketService::new(repo.clone(), search);
+        (repo, adapter, basket)
+    }
+
+    #[tokio::test]
+    async fn refresh_with_fresh_offers_and_force_false_makes_zero_http_requests() {
+        let (repo, adapter, basket) = setup_basket().await;
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        repo.upsert_products(&[make_product("p-fresh", "Taze Sut 1 L", &now)])
+            .await
+            .expect("product");
+        repo.record_price_observations(&[PriceObservation {
+            product_key: "p-fresh".to_string(),
+            store_id: "bim-rec-1".to_string(),
+            chain: MarketChain::Bim,
+            price_try: 42.0,
+            unit_price_try: Some(42.0),
+            unit_price_basis: Some(UnitPriceBasis::L),
+            is_discounted: false,
+            observed_at: now,
+            source_adapter: "recording".to_string(),
+        }])
+        .await
+        .expect("obs");
+        basket.add_item("p-fresh", 1, None).await.expect("add");
+
+        let _res = basket
+            .refresh_prices_with_options(false, 6)
+            .await
+            .expect("refresh");
+
+        assert!(
+            adapter.recorded_queries().is_empty(),
+            "taze teklif varken force=false HTTP istegi atmamali"
+        );
+    }
+
+    #[tokio::test]
+    async fn refresh_with_force_false_only_refreshes_stale_and_missing_offer_items() {
+        let (repo, adapter, basket) = setup_basket().await;
+        let now = Utc::now();
+        let fresh_ts = (now - Duration::hours(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let stale_ts = (now - Duration::hours(10)).to_rfc3339_opts(SecondsFormat::Secs, true);
+
+        repo.upsert_products(&[
+            make_product("p-fresh", "Taze Peynir 500 g", &fresh_ts),
+            make_product("p-stale", "Bayat Tereyagi 500 g", &stale_ts),
+            make_product("p-missing", "Teklifsiz Zeytin 500 g", &fresh_ts),
+        ])
+        .await
+        .expect("products");
+
+        repo.record_price_observations(&[
+            PriceObservation {
+                product_key: "p-fresh".to_string(),
+                store_id: "bim-rec-1".to_string(),
+                chain: MarketChain::Bim,
+                price_try: 180.0,
+                unit_price_try: Some(360.0),
+                unit_price_basis: Some(UnitPriceBasis::Kg),
+                is_discounted: false,
+                observed_at: fresh_ts,
+                source_adapter: "recording".to_string(),
+            },
+            PriceObservation {
+                product_key: "p-stale".to_string(),
+                store_id: "bim-rec-1".to_string(),
+                chain: MarketChain::Bim,
+                price_try: 240.0,
+                unit_price_try: Some(480.0),
+                unit_price_basis: Some(UnitPriceBasis::Kg),
+                is_discounted: false,
+                observed_at: stale_ts,
+                source_adapter: "recording".to_string(),
+            },
+        ])
+        .await
+        .expect("obs");
+
+        basket.add_item("p-fresh", 1, None).await.expect("add fresh");
+        basket.add_item("p-stale", 1, None).await.expect("add stale");
+        basket
+            .add_item("p-missing", 1, None)
+            .await
+            .expect("add missing");
+
+        let _res = basket
+            .refresh_prices_with_options(false, 6)
+            .await
+            .expect("refresh");
+
+        let queries = adapter.recorded_queries();
+        assert_eq!(queries.len(), 2);
+        assert!(queries.iter().any(|q| q == "Bayat Tereyagi 500 g"));
+        assert!(queries.iter().any(|q| q == "Teklifsiz Zeytin 500 g"));
+        assert!(!queries.iter().any(|q| q == "Taze Peynir 500 g"));
     }
 }
