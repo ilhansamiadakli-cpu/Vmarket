@@ -515,6 +515,7 @@ pub struct SyncReport {
 pub struct SyncStateRecord {
     pub last_pushed_at: Option<String>,
     pub last_pulled_at: Option<String>,
+    pub last_pulled_rev: i64,
     pub last_synced_at: Option<String>,
     pub last_error_code: Option<String>,
     pub last_error_message: Option<String>,

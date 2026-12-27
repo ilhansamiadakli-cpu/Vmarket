@@ -79,6 +79,8 @@ logs/
 # --- Dağıtım Çıktıları ve Yerel Yedekler ---
 /Çıktı/
 Çıktı/
+/Gemini_01/
+Gemini_01/
 
 # --- Antigravity / Ajan Geçici Dosyaları ---
 # GEMINI.md, .agents/rules/ ve .agents/skills/ GİT'TE TUTULUR.

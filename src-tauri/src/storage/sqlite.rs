@@ -19,6 +19,7 @@ const SCHEMA_0001_SQL: &str = include_str!("../../migrations/0001_initial_schema
 const SCHEMA_0002_SQL: &str = include_str!("../../migrations/0002_basket_and_aktuel.sql");
 const SCHEMA_0003_SQL: &str = include_str!("../../migrations/0003_phase3_0_cleanup.sql");
 const SCHEMA_0004_SQL: &str = include_str!("../../migrations/0004_sync_metadata.sql");
+const SCHEMA_0005_SQL: &str = include_str!("../../migrations/0005_sync_revision.sql");
 
 #[derive(Clone)]
 pub struct SqliteRepository {
@@ -69,6 +70,7 @@ impl SqliteRepository {
         Self::apply_migration(conn, 2, SCHEMA_0002_SQL)?;
         Self::apply_migration(conn, 3, SCHEMA_0003_SQL)?;
         Self::apply_migration(conn, 4, SCHEMA_0004_SQL)?;
+        Self::apply_migration(conn, 5, SCHEMA_0005_SQL)?;
 
         Ok(())
     }
@@ -1618,7 +1620,8 @@ impl StorageRepository for SqliteRepository {
         self.run_blocking(|conn| {
             let found = conn
                 .query_row(
-                    "SELECT last_pushed_at, last_pulled_at, last_synced_at, last_error_code, last_error_message
+                    "SELECT last_pushed_at, last_pulled_at, last_pulled_rev, last_synced_at,
+                            last_error_code, last_error_message
                      FROM sync_state
                      WHERE id = 'default'",
                     [],
@@ -1626,9 +1629,10 @@ impl StorageRepository for SqliteRepository {
                         Ok(SyncStateRecord {
                             last_pushed_at: row.get(0)?,
                             last_pulled_at: row.get(1)?,
-                            last_synced_at: row.get(2)?,
-                            last_error_code: row.get(3)?,
-                            last_error_message: row.get(4)?,
+                            last_pulled_rev: row.get::<_, i64>(2)?.max(0),
+                            last_synced_at: row.get(3)?,
+                            last_error_code: row.get(4)?,
+                            last_error_message: row.get(5)?,
                         })
                     },
                 )
@@ -1644,17 +1648,20 @@ impl StorageRepository for SqliteRepository {
         self.run_blocking(move |conn| {
             conn.execute(
                 "INSERT INTO sync_state (
-                    id, last_pushed_at, last_pulled_at, last_synced_at, last_error_code, last_error_message
-                 ) VALUES ('default', ?1, ?2, ?3, ?4, ?5)
+                    id, last_pushed_at, last_pulled_at, last_pulled_rev, last_synced_at,
+                    last_error_code, last_error_message
+                 ) VALUES ('default', ?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(id) DO UPDATE SET
                      last_pushed_at = excluded.last_pushed_at,
                      last_pulled_at = excluded.last_pulled_at,
+                     last_pulled_rev = excluded.last_pulled_rev,
                      last_synced_at = excluded.last_synced_at,
                      last_error_code = excluded.last_error_code,
                      last_error_message = excluded.last_error_message",
                 params![
                     state.last_pushed_at,
                     state.last_pulled_at,
+                    state.last_pulled_rev.max(0),
                     state.last_synced_at,
                     state.last_error_code,
                     state.last_error_message
@@ -1953,63 +1960,7 @@ impl StorageRepository for SqliteRepository {
                 applied += rows;
             }
 
-            // 2. Stores (eksik location_profile referansi varsa NULL yap)
-            for s in &changes.stores {
-                let valid_profile_id = match s.location_profile_id.as_deref() {
-                    Some(pid) => {
-                        let exists_local: Option<String> = tx
-                            .query_row(
-                                "SELECT id FROM location_profiles WHERE id = ?1",
-                                params![pid],
-                                |r| r.get(0),
-                            )
-                            .optional()
-                            .map_err(map_db_err)?;
-                        let exists_incoming = changes
-                            .location_profiles
-                            .iter()
-                            .any(|lp| lp.id == pid);
-                        if exists_local.is_some() || exists_incoming {
-                            Some(pid.to_string())
-                        } else {
-                            None
-                        }
-                    }
-                    None => None,
-                };
-                // Profile henuz eklenmediyse once NULL koy, step 3 sonrasi guncellemek yerine simdi profilleri once mi eklesek?
-                let rows = tx
-                    .execute(
-                        "INSERT INTO stores (
-                            id, chain, branch_name, address, latitude, longitude,
-                            location_profile_id, source_adapter, updated_at
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8)
-                         ON CONFLICT(id) DO UPDATE SET
-                             chain = excluded.chain,
-                             branch_name = excluded.branch_name,
-                             address = COALESCE(excluded.address, stores.address),
-                             latitude = COALESCE(excluded.latitude, stores.latitude),
-                             longitude = COALESCE(excluded.longitude, stores.longitude),
-                             source_adapter = excluded.source_adapter,
-                             updated_at = excluded.updated_at
-                         WHERE excluded.updated_at >= stores.updated_at",
-                        params![
-                            s.id,
-                            s.chain.as_db_str(),
-                            s.branch_name,
-                            s.address,
-                            s.latitude,
-                            s.longitude,
-                            s.source_adapter,
-                            s.updated_at
-                        ],
-                    )
-                    .map_err(map_db_err)?;
-                let _ = valid_profile_id;
-                applied += rows;
-            }
-
-            // 3. Location profiles (tombstone ve tek aktif profil guvenligi)
+            // 2. Location profiles (stores oncesinde uygulanir; tombstone ve tek aktif profil guvenligi)
             for lp in &changes.location_profiles {
                 let tomb_at: Option<String> = tx
                     .query_row(
@@ -2089,25 +2040,50 @@ impl StorageRepository for SqliteRepository {
                 applied += rows;
             }
 
-            // Bagli store -> location_profile_id baglantisini simdi guvenle guncelle
+            // 3. Stores (profiller artikk yerelde mevcut; tek sorguda dogrulanmis location_profile_id + LWW)
             for s in &changes.stores {
-                if let Some(pid) = s.location_profile_id.as_deref() {
-                    let exists: Option<String> = tx
+                let resolved_profile_id = match s.location_profile_id.as_deref() {
+                    Some(pid) => tx
                         .query_row(
                             "SELECT id FROM location_profiles WHERE id = ?1",
                             params![pid],
-                            |r| r.get(0),
+                            |r| r.get::<_, String>(0),
                         )
                         .optional()
-                        .map_err(map_db_err)?;
-                    if exists.is_some() {
-                        tx.execute(
-                            "UPDATE stores SET location_profile_id = ?2 WHERE id = ?1",
-                            params![s.id, pid],
-                        )
-                        .map_err(map_db_err)?;
-                    }
-                }
+                        .map_err(map_db_err)?,
+                    None => None,
+                };
+
+                let rows = tx
+                    .execute(
+                        "INSERT INTO stores (
+                            id, chain, branch_name, address, latitude, longitude,
+                            location_profile_id, source_adapter, updated_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                         ON CONFLICT(id) DO UPDATE SET
+                             chain = excluded.chain,
+                             branch_name = excluded.branch_name,
+                             address = COALESCE(excluded.address, stores.address),
+                             latitude = COALESCE(excluded.latitude, stores.latitude),
+                             longitude = COALESCE(excluded.longitude, stores.longitude),
+                             location_profile_id = COALESCE(excluded.location_profile_id, stores.location_profile_id),
+                             source_adapter = excluded.source_adapter,
+                             updated_at = excluded.updated_at
+                         WHERE excluded.updated_at >= stores.updated_at",
+                        params![
+                            s.id,
+                            s.chain.as_db_str(),
+                            s.branch_name,
+                            s.address,
+                            s.latitude,
+                            s.longitude,
+                            resolved_profile_id,
+                            s.source_adapter,
+                            s.updated_at
+                        ],
+                    )
+                    .map_err(map_db_err)?;
+                applied += rows;
             }
 
             // 4. Basket items (tombstone ve UNIQUE(product_key) guvenligi)

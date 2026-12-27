@@ -508,8 +508,30 @@ impl SyncRemoteTransport for TursoHttpTransport {
     }
 }
 
+const REMOTE_SYNC_TABLES: [&str; 8] = [
+    "location_profiles",
+    "products",
+    "stores",
+    "basket_items",
+    "top_queries",
+    "optimizer_settings",
+    "price_history",
+    "sync_tombstones",
+];
+
 fn remote_schema_statements() -> Vec<PipelineStatement> {
     vec![
+        PipelineStatement::new(
+            "CREATE TABLE IF NOT EXISTS sync_meta (
+                id TEXT PRIMARY KEY CHECK (id = 'default'),
+                current_rev INTEGER NOT NULL DEFAULT 0
+            )",
+            vec![],
+        ),
+        PipelineStatement::new(
+            "INSERT OR IGNORE INTO sync_meta (id, current_rev) VALUES ('default', 0)",
+            vec![],
+        ),
         PipelineStatement::new(
             "CREATE TABLE IF NOT EXISTS location_profiles (
                 id TEXT PRIMARY KEY,
@@ -521,7 +543,8 @@ fn remote_schema_statements() -> Vec<PipelineStatement> {
                 radius_km REAL NOT NULL DEFAULT 5.0,
                 is_active INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                server_rev INTEGER NOT NULL DEFAULT 0
             )",
             vec![],
         ),
@@ -535,7 +558,8 @@ fn remote_schema_statements() -> Vec<PipelineStatement> {
                 longitude REAL,
                 location_profile_id TEXT,
                 source_adapter TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                server_rev INTEGER NOT NULL DEFAULT 0
             )",
             vec![],
         ),
@@ -553,7 +577,8 @@ fn remote_schema_statements() -> Vec<PipelineStatement> {
                 image_url TEXT,
                 source_adapter TEXT NOT NULL,
                 first_seen_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                server_rev INTEGER NOT NULL DEFAULT 0
             )",
             vec![],
         ),
@@ -566,7 +591,8 @@ fn remote_schema_statements() -> Vec<PipelineStatement> {
                 is_checked INTEGER NOT NULL DEFAULT 0,
                 sort_order INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                server_rev INTEGER NOT NULL DEFAULT 0
             )",
             vec![],
         ),
@@ -578,7 +604,8 @@ fn remote_schema_statements() -> Vec<PipelineStatement> {
                 search_count INTEGER NOT NULL DEFAULT 0,
                 view_count INTEGER NOT NULL DEFAULT 0,
                 is_pinned INTEGER NOT NULL DEFAULT 0,
-                last_interacted_at TEXT NOT NULL
+                last_interacted_at TEXT NOT NULL,
+                server_rev INTEGER NOT NULL DEFAULT 0
             )",
             vec![],
         ),
@@ -587,7 +614,8 @@ fn remote_schema_statements() -> Vec<PipelineStatement> {
                 id TEXT PRIMARY KEY,
                 max_stores INTEGER NOT NULL DEFAULT 2,
                 min_savings_try REAL NOT NULL DEFAULT 50.0,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                server_rev INTEGER NOT NULL DEFAULT 0
             )",
             vec![],
         ),
@@ -603,7 +631,8 @@ fn remote_schema_statements() -> Vec<PipelineStatement> {
                 is_discounted INTEGER NOT NULL DEFAULT 0,
                 observed_at TEXT NOT NULL,
                 last_seen_at TEXT NOT NULL,
-                source_adapter TEXT NOT NULL
+                source_adapter TEXT NOT NULL,
+                server_rev INTEGER NOT NULL DEFAULT 0
             )",
             vec![],
         ),
@@ -612,11 +641,19 @@ fn remote_schema_statements() -> Vec<PipelineStatement> {
                 entity_type TEXT NOT NULL,
                 entity_id TEXT NOT NULL,
                 deleted_at TEXT NOT NULL,
+                server_rev INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (entity_type, entity_id)
             )",
             vec![],
         ),
     ]
+}
+
+fn table_has_server_rev(result: &PipelineQueryResult) -> bool {
+    result
+        .rows
+        .iter()
+        .any(|row| parse_cell_text(row.get(1)).as_deref() == Some("server_rev"))
 }
 
 fn build_push_statements(changes: &SyncChangeSet) -> Vec<PipelineStatement> {
@@ -627,8 +664,11 @@ fn build_push_statements(changes: &SyncChangeSet) -> Vec<PipelineStatement> {
             "INSERT INTO products (
                 product_key, barcode, title, brand, canonical_name, canonical_category,
                 unit_type, net_quantity, pack_count, image_url, source_adapter,
-                first_seen_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                first_seen_at, updated_at, server_rev
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                (SELECT current_rev FROM sync_meta WHERE id = 'default')
+             )
              ON CONFLICT(product_key) DO UPDATE SET
                  barcode = COALESCE(excluded.barcode, products.barcode),
                  title = excluded.title,
@@ -640,7 +680,8 @@ fn build_push_statements(changes: &SyncChangeSet) -> Vec<PipelineStatement> {
                  pack_count = excluded.pack_count,
                  image_url = COALESCE(excluded.image_url, products.image_url),
                  source_adapter = excluded.source_adapter,
-                 updated_at = excluded.updated_at
+                 updated_at = excluded.updated_at,
+                 server_rev = (SELECT current_rev FROM sync_meta WHERE id = 'default')
              WHERE excluded.updated_at >= products.updated_at",
             vec![
                 arg_text(&p.product_key),
@@ -660,42 +701,15 @@ fn build_push_statements(changes: &SyncChangeSet) -> Vec<PipelineStatement> {
         ));
     }
 
-    for s in &changes.stores {
-        stmts.push(PipelineStatement::new(
-            "INSERT INTO stores (
-                id, chain, branch_name, address, latitude, longitude,
-                location_profile_id, source_adapter, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(id) DO UPDATE SET
-                 chain = excluded.chain,
-                 branch_name = excluded.branch_name,
-                 address = COALESCE(excluded.address, stores.address),
-                 latitude = COALESCE(excluded.latitude, stores.latitude),
-                 longitude = COALESCE(excluded.longitude, stores.longitude),
-                 location_profile_id = COALESCE(excluded.location_profile_id, stores.location_profile_id),
-                 source_adapter = excluded.source_adapter,
-                 updated_at = excluded.updated_at
-             WHERE excluded.updated_at >= stores.updated_at",
-            vec![
-                arg_text(&s.id),
-                arg_text(s.chain.as_db_str()),
-                arg_text(&s.branch_name),
-                arg_opt_text(&s.address),
-                arg_opt_float(s.latitude),
-                arg_opt_float(s.longitude),
-                arg_opt_text(&s.location_profile_id),
-                arg_text(&s.source_adapter),
-                arg_text(&s.updated_at),
-            ],
-        ));
-    }
-
     for lp in &changes.location_profiles {
         stmts.push(PipelineStatement::new(
             "INSERT INTO location_profiles (
                 id, label, city, district, latitude, longitude, radius_km,
-                is_active, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                is_active, created_at, updated_at, server_rev
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                (SELECT current_rev FROM sync_meta WHERE id = 'default')
+             )
              ON CONFLICT(id) DO UPDATE SET
                  label = excluded.label,
                  city = excluded.city,
@@ -704,7 +718,8 @@ fn build_push_statements(changes: &SyncChangeSet) -> Vec<PipelineStatement> {
                  longitude = excluded.longitude,
                  radius_km = excluded.radius_km,
                  is_active = excluded.is_active,
-                 updated_at = excluded.updated_at
+                 updated_at = excluded.updated_at,
+                 server_rev = (SELECT current_rev FROM sync_meta WHERE id = 'default')
              WHERE excluded.updated_at >= location_profiles.updated_at",
             vec![
                 arg_text(&lp.id),
@@ -721,18 +736,56 @@ fn build_push_statements(changes: &SyncChangeSet) -> Vec<PipelineStatement> {
         ));
     }
 
+    for s in &changes.stores {
+        stmts.push(PipelineStatement::new(
+            "INSERT INTO stores (
+                id, chain, branch_name, address, latitude, longitude,
+                location_profile_id, source_adapter, updated_at, server_rev
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                (SELECT current_rev FROM sync_meta WHERE id = 'default')
+             )
+             ON CONFLICT(id) DO UPDATE SET
+                 chain = excluded.chain,
+                 branch_name = excluded.branch_name,
+                 address = COALESCE(excluded.address, stores.address),
+                 latitude = COALESCE(excluded.latitude, stores.latitude),
+                 longitude = COALESCE(excluded.longitude, stores.longitude),
+                 location_profile_id = COALESCE(excluded.location_profile_id, stores.location_profile_id),
+                 source_adapter = excluded.source_adapter,
+                 updated_at = excluded.updated_at,
+                 server_rev = (SELECT current_rev FROM sync_meta WHERE id = 'default')
+             WHERE excluded.updated_at >= stores.updated_at",
+            vec![
+                arg_text(&s.id),
+                arg_text(s.chain.as_db_str()),
+                arg_text(&s.branch_name),
+                arg_opt_text(&s.address),
+                arg_opt_float(s.latitude),
+                arg_opt_float(s.longitude),
+                arg_opt_text(&s.location_profile_id),
+                arg_text(&s.source_adapter),
+                arg_text(&s.updated_at),
+            ],
+        ));
+    }
+
     for bi in &changes.basket_items {
         stmts.push(PipelineStatement::new(
             "INSERT INTO basket_items (
-                id, product_key, quantity, note, is_checked, sort_order, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                id, product_key, quantity, note, is_checked, sort_order, created_at, updated_at, server_rev
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                (SELECT current_rev FROM sync_meta WHERE id = 'default')
+             )
              ON CONFLICT(id) DO UPDATE SET
                  product_key = excluded.product_key,
                  quantity = excluded.quantity,
                  note = excluded.note,
                  is_checked = excluded.is_checked,
                  sort_order = excluded.sort_order,
-                 updated_at = excluded.updated_at
+                 updated_at = excluded.updated_at,
+                 server_rev = (SELECT current_rev FROM sync_meta WHERE id = 'default')
              WHERE excluded.updated_at >= basket_items.updated_at",
             vec![
                 arg_text(&bi.id),
@@ -752,8 +805,11 @@ fn build_push_statements(changes: &SyncChangeSet) -> Vec<PipelineStatement> {
             stmts.push(PipelineStatement::new(
                 "INSERT INTO top_queries (
                     normalized_query, display_label, canonical_product_key,
-                    search_count, view_count, is_pinned, last_interacted_at
-                 ) VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)
+                    search_count, view_count, is_pinned, last_interacted_at, server_rev
+                 ) VALUES (
+                    ?1, ?2, ?3, 0, ?4, ?5, ?6,
+                    (SELECT current_rev FROM sync_meta WHERE id = 'default')
+                 )
                  ON CONFLICT(normalized_query) DO UPDATE SET
                      display_label = CASE WHEN excluded.last_interacted_at >= top_queries.last_interacted_at
                          THEN excluded.display_label ELSE top_queries.display_label END,
@@ -761,7 +817,8 @@ fn build_push_statements(changes: &SyncChangeSet) -> Vec<PipelineStatement> {
                      view_count = MAX(top_queries.view_count, excluded.view_count),
                      is_pinned = CASE WHEN excluded.last_interacted_at >= top_queries.last_interacted_at
                          THEN excluded.is_pinned ELSE top_queries.is_pinned END,
-                     last_interacted_at = MAX(top_queries.last_interacted_at, excluded.last_interacted_at)",
+                     last_interacted_at = MAX(top_queries.last_interacted_at, excluded.last_interacted_at),
+                     server_rev = (SELECT current_rev FROM sync_meta WHERE id = 'default')",
                 vec![
                     arg_text(&tq.normalized_query),
                     arg_text(&tq.display_label),
@@ -776,12 +833,16 @@ fn build_push_statements(changes: &SyncChangeSet) -> Vec<PipelineStatement> {
 
     if let Some(opt) = &changes.optimizer_settings {
         stmts.push(PipelineStatement::new(
-            "INSERT INTO optimizer_settings (id, max_stores, min_savings_try, updated_at)
-             VALUES ('default', ?1, ?2, ?3)
+            "INSERT INTO optimizer_settings (id, max_stores, min_savings_try, updated_at, server_rev)
+             VALUES (
+                'default', ?1, ?2, ?3,
+                (SELECT current_rev FROM sync_meta WHERE id = 'default')
+             )
              ON CONFLICT(id) DO UPDATE SET
                  max_stores = excluded.max_stores,
                  min_savings_try = excluded.min_savings_try,
-                 updated_at = excluded.updated_at
+                 updated_at = excluded.updated_at,
+                 server_rev = (SELECT current_rev FROM sync_meta WHERE id = 'default')
              WHERE excluded.updated_at >= optimizer_settings.updated_at",
             vec![
                 arg_int(i64::from(opt.max_stores.clamp(1, 4))),
@@ -796,10 +857,14 @@ fn build_push_statements(changes: &SyncChangeSet) -> Vec<PipelineStatement> {
             "INSERT INTO price_history (
                 id, product_key, store_id, chain, price_try,
                 unit_price_try, unit_price_basis, is_discounted,
-                observed_at, last_seen_at, source_adapter
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                observed_at, last_seen_at, source_adapter, server_rev
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                (SELECT current_rev FROM sync_meta WHERE id = 'default')
+             )
              ON CONFLICT(id) DO UPDATE SET
-                 last_seen_at = MAX(price_history.last_seen_at, excluded.last_seen_at)",
+                 last_seen_at = MAX(price_history.last_seen_at, excluded.last_seen_at),
+                 server_rev = (SELECT current_rev FROM sync_meta WHERE id = 'default')",
             vec![
                 arg_text(&ph.id),
                 arg_text(&ph.product_key),
@@ -818,10 +883,14 @@ fn build_push_statements(changes: &SyncChangeSet) -> Vec<PipelineStatement> {
 
     for t in &changes.tombstones {
         stmts.push(PipelineStatement::new(
-            "INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at)
-             VALUES (?1, ?2, ?3)
+            "INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at, server_rev)
+             VALUES (
+                ?1, ?2, ?3,
+                (SELECT current_rev FROM sync_meta WHERE id = 'default')
+             )
              ON CONFLICT(entity_type, entity_id) DO UPDATE SET
-                 deleted_at = MAX(sync_tombstones.deleted_at, excluded.deleted_at)",
+                 deleted_at = MAX(sync_tombstones.deleted_at, excluded.deleted_at),
+                 server_rev = (SELECT current_rev FROM sync_meta WHERE id = 'default')",
             vec![
                 arg_text(&t.entity_type),
                 arg_text(&t.entity_id),
@@ -830,70 +899,88 @@ fn build_push_statements(changes: &SyncChangeSet) -> Vec<PipelineStatement> {
         ));
     }
 
+    if !stmts.is_empty() {
+        stmts.insert(
+            0,
+            PipelineStatement::new(
+                "UPDATE sync_meta SET current_rev = current_rev + 1 WHERE id = 'default'",
+                vec![],
+            ),
+        );
+    }
+
     stmts
 }
 
-fn build_pull_statements(since_iso: &str) -> Vec<PipelineStatement> {
-    let since = arg_text(since_iso);
+fn build_pull_statements(last_pulled_rev: i64) -> Vec<PipelineStatement> {
+    let since_rev = arg_int(last_pulled_rev.max(0));
     vec![
         PipelineStatement::new(
             "SELECT product_key, barcode, title, brand, canonical_name, canonical_category,
                     unit_type, net_quantity, pack_count, image_url, source_adapter,
-                    first_seen_at, updated_at
-             FROM products WHERE ?1 = '' OR updated_at >= ?1",
-            vec![since.clone()],
+                    first_seen_at, updated_at, server_rev
+             FROM products WHERE ?1 = 0 OR server_rev > ?1",
+            vec![since_rev.clone()],
         ),
         PipelineStatement::new(
             "SELECT id, chain, branch_name, address, latitude, longitude,
-                    location_profile_id, source_adapter, updated_at
-             FROM stores WHERE ?1 = '' OR updated_at >= ?1",
-            vec![since.clone()],
+                    location_profile_id, source_adapter, updated_at, server_rev
+             FROM stores WHERE ?1 = 0 OR server_rev > ?1",
+            vec![since_rev.clone()],
         ),
         PipelineStatement::new(
             "SELECT id, label, city, district, latitude, longitude, radius_km,
-                    is_active, created_at, updated_at
-             FROM location_profiles WHERE ?1 = '' OR updated_at >= ?1",
-            vec![since.clone()],
+                    is_active, created_at, updated_at, server_rev
+             FROM location_profiles WHERE ?1 = 0 OR server_rev > ?1",
+            vec![since_rev.clone()],
         ),
         PipelineStatement::new(
-            "SELECT id, product_key, quantity, note, is_checked, sort_order, created_at, updated_at
-             FROM basket_items WHERE ?1 = '' OR updated_at >= ?1",
-            vec![since.clone()],
+            "SELECT id, product_key, quantity, note, is_checked, sort_order, created_at, updated_at, server_rev
+             FROM basket_items WHERE ?1 = 0 OR server_rev > ?1",
+            vec![since_rev.clone()],
         ),
         PipelineStatement::new(
             "SELECT normalized_query, display_label, canonical_product_key,
-                    search_count, view_count, is_pinned, last_interacted_at
+                    search_count, view_count, is_pinned, last_interacted_at, server_rev
              FROM top_queries
              WHERE canonical_product_key IS NOT NULL AND view_count > 0
-               AND (?1 = '' OR last_interacted_at >= ?1)",
-            vec![since.clone()],
+               AND (?1 = 0 OR server_rev > ?1)",
+            vec![since_rev.clone()],
         ),
         PipelineStatement::new(
-            "SELECT max_stores, min_savings_try, updated_at
-             FROM optimizer_settings WHERE id = 'default' AND (?1 = '' OR updated_at >= ?1)",
-            vec![since.clone()],
+            "SELECT max_stores, min_savings_try, updated_at, server_rev
+             FROM optimizer_settings WHERE id = 'default' AND (?1 = 0 OR server_rev > ?1)",
+            vec![since_rev.clone()],
         ),
         PipelineStatement::new(
             "SELECT id, product_key, store_id, chain, price_try,
                     unit_price_try, unit_price_basis, is_discounted,
-                    observed_at, last_seen_at, source_adapter
+                    observed_at, last_seen_at, source_adapter, server_rev
              FROM price_history
-             WHERE ?1 = '' OR last_seen_at >= ?1 OR observed_at >= ?1",
-            vec![since.clone()],
+             WHERE ?1 = 0 OR server_rev > ?1",
+            vec![since_rev.clone()],
         ),
         PipelineStatement::new(
-            "SELECT entity_type, entity_id, deleted_at
-             FROM sync_tombstones WHERE ?1 = '' OR deleted_at >= ?1",
-            vec![since],
+            "SELECT entity_type, entity_id, deleted_at, server_rev
+             FROM sync_tombstones WHERE ?1 = 0 OR server_rev > ?1",
+            vec![since_rev],
+        ),
+        PipelineStatement::new(
+            "SELECT COALESCE(MAX(current_rev), 0) FROM sync_meta",
+            vec![],
         ),
     ]
 }
 
-fn decode_pull_results(results: &[PipelineQueryResult]) -> SyncChangeSet {
+fn decode_pull_results(results: &[PipelineQueryResult]) -> (SyncChangeSet, i64) {
     let mut cs = SyncChangeSet::default();
+    let mut max_rev = 0_i64;
 
     if let Some(res) = results.first() {
         for r in &res.rows {
+            if let Some(rev) = parse_cell_i64(r.get(13)) {
+                max_rev = max_rev.max(rev);
+            }
             if let (Some(pk), Some(title), Some(canon), Some(ut), Some(src), Some(fs), Some(up)) = (
                 parse_cell_text(r.first()),
                 parse_cell_text(r.get(2)),
@@ -924,6 +1011,9 @@ fn decode_pull_results(results: &[PipelineQueryResult]) -> SyncChangeSet {
 
     if let Some(res) = results.get(1) {
         for r in &res.rows {
+            if let Some(rev) = parse_cell_i64(r.get(9)) {
+                max_rev = max_rev.max(rev);
+            }
             if let (Some(id), Some(chain_raw), Some(branch), Some(src), Some(up)) = (
                 parse_cell_text(r.first()),
                 parse_cell_text(r.get(1)),
@@ -950,6 +1040,9 @@ fn decode_pull_results(results: &[PipelineQueryResult]) -> SyncChangeSet {
 
     if let Some(res) = results.get(2) {
         for r in &res.rows {
+            if let Some(rev) = parse_cell_i64(r.get(10)) {
+                max_rev = max_rev.max(rev);
+            }
             if let (Some(id), Some(label), Some(city), Some(dist), Some(lat), Some(lon), Some(rad), Some(cr), Some(up)) = (
                 parse_cell_text(r.first()),
                 parse_cell_text(r.get(1)),
@@ -979,6 +1072,9 @@ fn decode_pull_results(results: &[PipelineQueryResult]) -> SyncChangeSet {
 
     if let Some(res) = results.get(3) {
         for r in &res.rows {
+            if let Some(rev) = parse_cell_i64(r.get(8)) {
+                max_rev = max_rev.max(rev);
+            }
             if let (Some(id), Some(pk), Some(qty), Some(cr), Some(up)) = (
                 parse_cell_text(r.first()),
                 parse_cell_text(r.get(1)),
@@ -1002,6 +1098,9 @@ fn decode_pull_results(results: &[PipelineQueryResult]) -> SyncChangeSet {
 
     if let Some(res) = results.get(4) {
         for r in &res.rows {
+            if let Some(rev) = parse_cell_i64(r.get(7)) {
+                max_rev = max_rev.max(rev);
+            }
             if let (Some(nq), Some(dl), Some(pk), Some(vc), Some(li)) = (
                 parse_cell_text(r.first()),
                 parse_cell_text(r.get(1)),
@@ -1026,6 +1125,9 @@ fn decode_pull_results(results: &[PipelineQueryResult]) -> SyncChangeSet {
 
     if let Some(res) = results.get(5) {
         if let Some(r) = res.rows.first() {
+            if let Some(rev) = parse_cell_i64(r.get(3)) {
+                max_rev = max_rev.max(rev);
+            }
             if let (Some(ms), Some(min_s), Some(up)) = (
                 parse_cell_i64(r.first()),
                 parse_cell_f64(r.get(1)),
@@ -1042,6 +1144,9 @@ fn decode_pull_results(results: &[PipelineQueryResult]) -> SyncChangeSet {
 
     if let Some(res) = results.get(6) {
         for r in &res.rows {
+            if let Some(rev) = parse_cell_i64(r.get(11)) {
+                max_rev = max_rev.max(rev);
+            }
             if let (Some(id), Some(pk), Some(sid), Some(chain_raw), Some(price), Some(obs), Some(seen), Some(src)) = (
                 parse_cell_text(r.first()),
                 parse_cell_text(r.get(1)),
@@ -1075,6 +1180,9 @@ fn decode_pull_results(results: &[PipelineQueryResult]) -> SyncChangeSet {
 
     if let Some(res) = results.get(7) {
         for r in &res.rows {
+            if let Some(rev) = parse_cell_i64(r.get(3)) {
+                max_rev = max_rev.max(rev);
+            }
             if let (Some(et), Some(eid), Some(da)) = (
                 parse_cell_text(r.first()),
                 parse_cell_text(r.get(1)),
@@ -1089,7 +1197,17 @@ fn decode_pull_results(results: &[PipelineQueryResult]) -> SyncChangeSet {
         }
     }
 
-    cs
+    if let Some(res) = results.get(8) {
+        if let Some(rev) = res
+            .rows
+            .first()
+            .and_then(|r| parse_cell_i64(r.first()))
+        {
+            max_rev = max_rev.max(rev);
+        }
+    }
+
+    (cs, max_rev.max(0))
 }
 
 pub struct SyncService {
@@ -1172,6 +1290,70 @@ impl SyncService {
         Ok(build_status(Some(&creds), &state))
     }
 
+    async fn ensure_remote_schema(
+        &self,
+        creds: &SyncCredentials,
+        cancel: CancellationToken,
+    ) -> Result<(), AppError> {
+        let mut stmts = remote_schema_statements();
+        let schema_len = stmts.len();
+        for table in REMOTE_SYNC_TABLES {
+            stmts.push(PipelineStatement::new(
+                &format!("PRAGMA table_info({table})"),
+                vec![],
+            ));
+        }
+
+        let results = self
+            .transport
+            .execute_pipeline(creds, &stmts, cancel.child_token())
+            .await?;
+
+        let mut missing_tables = Vec::new();
+        for (idx, table) in REMOTE_SYNC_TABLES.iter().enumerate() {
+            let has_col = results
+                .get(schema_len + idx)
+                .is_some_and(table_has_server_rev);
+            if !has_col {
+                missing_tables.push(*table);
+            }
+        }
+
+        for table in missing_tables {
+            let alter = PipelineStatement::new(
+                &format!("ALTER TABLE {table} ADD COLUMN server_rev INTEGER NOT NULL DEFAULT 0"),
+                vec![],
+            );
+            if let Err(err) = self
+                .transport
+                .execute_pipeline(creds, &[alter], cancel.child_token())
+                .await
+            {
+                // Eszamanli cihaz yukseltmesinde kolon bu sirada eklendiyse hatayi yok say.
+                let verify = self
+                    .transport
+                    .execute_pipeline(
+                        creds,
+                        &[PipelineStatement::new(
+                            &format!("PRAGMA table_info({table})"),
+                            vec![],
+                        )],
+                        cancel.child_token(),
+                    )
+                    .await;
+                let upgraded_concurrently = verify
+                    .ok()
+                    .and_then(|res| res.into_iter().next())
+                    .is_some_and(|r| table_has_server_rev(&r));
+                if !upgraded_concurrently {
+                    return Err(err);
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     pub async fn sync_now(&self, cancel: CancellationToken) -> Result<SyncReport, AppError> {
         let _guard = self.sync_lock.lock().await;
         let Some(creds) = load_credentials_file(&self.config_path)? else {
@@ -1186,13 +1368,12 @@ impl SyncService {
         let mut state = self.repo.get_sync_state().await?;
         let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
 
-        let result: Result<(usize, usize), AppError> = async {
-            // 1. Uzak tablo semasini guvenli sekilde hazirla
-            self.transport
-                .execute_pipeline(&creds, &remote_schema_statements(), cancel.child_token())
+        let result: Result<(usize, usize, i64), AppError> = async {
+            // 1. Uzak tablo semasini ve v1.0 -> v1.1 server_rev kolonlarini guvenle hazirla
+            self.ensure_remote_schema(&creds, cancel.child_token())
                 .await?;
 
-            // 2. Yerel delta degisikliklerini gonder
+            // 2. Yerel delta degisikliklerini gonder (en az 1 satir varsa current_rev artar)
             let local_changes = self
                 .repo
                 .collect_sync_changes_since(state.last_pushed_at.as_deref())
@@ -1205,24 +1386,25 @@ impl SyncService {
                     .await?;
             }
 
-            // 3. Uzak delta degisikliklerini cek ve uygula
-            let pull_since = state.last_pulled_at.as_deref().unwrap_or("");
-            let pull_stmts = build_pull_statements(pull_since);
+            // 3. Uzak delta degisikliklerini server_rev cursor'i ile cek ve uygula
+            let pull_stmts = build_pull_statements(state.last_pulled_rev);
             let pull_results = self
                 .transport
                 .execute_pipeline(&creds, &pull_stmts, cancel.child_token())
                 .await?;
-            let remote_changes = decode_pull_results(&pull_results);
+            let (remote_changes, remote_rev) = decode_pull_results(&pull_results);
             let pulled_rows = self.repo.apply_remote_sync_changes(&remote_changes).await?;
+            let next_pulled_rev = state.last_pulled_rev.max(remote_rev);
 
-            Ok((pushed_rows, pulled_rows))
+            Ok((pushed_rows, pulled_rows, next_pulled_rev))
         }
         .await;
 
         match result {
-            Ok((pushed_rows, pulled_rows)) => {
+            Ok((pushed_rows, pulled_rows, next_pulled_rev)) => {
                 state.last_pushed_at = Some(now_iso.clone());
                 state.last_pulled_at = Some(now_iso.clone());
+                state.last_pulled_rev = next_pulled_rev;
                 state.last_synced_at = Some(now_iso.clone());
                 state.last_error_code = None;
                 state.last_error_message = None;
@@ -1262,20 +1444,71 @@ mod tests {
     use crate::domain::models::{InteractionKind, PriceObservation};
     use crate::domain::normalizer::fold_turkish_ascii;
     use crate::storage::sqlite::SqliteRepository;
+    use rusqlite::types::{Value as SqlValue, ValueRef};
+    use rusqlite::{params_from_iter, Connection};
     use std::sync::Mutex;
     use tempfile::tempdir;
 
     struct InMemoryRemoteTransport {
-        remote_db: Arc<SqliteRepository>,
+        conn: Arc<Mutex<Connection>>,
         fail_with_token_leak: Mutex<Option<String>>,
     }
 
     impl InMemoryRemoteTransport {
         fn new() -> Self {
             Self {
-                remote_db: Arc::new(SqliteRepository::open_in_memory().expect("remote db")),
+                conn: Arc::new(Mutex::new(
+                    Connection::open_in_memory().expect("remote sqlite in-memory"),
+                )),
                 fail_with_token_leak: Mutex::new(None),
             }
+        }
+
+        fn exec_raw(&self, sql: &str) {
+            let guard = self.conn.lock().expect("remote conn lock");
+            guard.execute_batch(sql).expect("remote raw sql");
+        }
+    }
+
+    fn hrana_arg_to_sql_value(arg: &Value) -> SqlValue {
+        let ty = arg.get("type").and_then(Value::as_str).unwrap_or("null");
+        match ty {
+            "null" => SqlValue::Null,
+            "text" => SqlValue::Text(
+                arg.get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            ),
+            "integer" => {
+                let parsed = match arg.get("value") {
+                    Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
+                    Some(Value::String(s)) => s.parse::<i64>().unwrap_or(0),
+                    _ => 0,
+                };
+                SqlValue::Integer(parsed)
+            }
+            "float" => {
+                let parsed = match arg.get("value") {
+                    Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
+                    Some(Value::String(s)) => s.parse::<f64>().unwrap_or(0.0),
+                    _ => 0.0,
+                };
+                SqlValue::Real(parsed)
+            }
+            _ => SqlValue::Null,
+        }
+    }
+
+    fn sql_value_ref_to_hrana(val: ValueRef<'_>) -> Value {
+        match val {
+            ValueRef::Null => json!({ "type": "null" }),
+            ValueRef::Integer(i) => json!({ "type": "integer", "value": i.to_string() }),
+            ValueRef::Real(f) => json!({ "type": "float", "value": f }),
+            ValueRef::Text(bytes) => {
+                json!({ "type": "text", "value": String::from_utf8_lossy(bytes).into_owned() })
+            }
+            ValueRef::Blob(_) => json!({ "type": "null" }),
         }
     }
 
@@ -1294,186 +1527,92 @@ mod tests {
                         .with_source(SYNC_SOURCE_ID));
                 }
             }
-            // Testte remote_db uzerinden dogrudan SyncChangeSet tasimasi yerine
-            // push/pull ifadelerini dogrudan calistirmak icin basit kontrol:
-            // remote_schema_statements bos args ve CREATE TABLE ile baslar.
+
+            let conn = self.conn.lock().map_err(|_| {
+                AppError::new(ErrorCode::SyncDeferred, "Uzak test kilidi alinamadi", true)
+                    .with_source(SYNC_SOURCE_ID)
+            })?;
+
             let mut results = Vec::with_capacity(statements.len());
             for stmt in statements {
-                if stmt.sql.trim_start().starts_with("SELECT") {
-                    let since = stmt
-                        .args
-                        .first()
-                        .and_then(|v| v.get("value"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let changes = self
-                        .remote_db
-                        .collect_sync_changes_since(if since.is_empty() { None } else { Some(since) })
-                        .await?;
-                    let rows = encode_select_rows(&stmt.sql, &changes);
+                let mut prepared = conn.prepare(&stmt.sql).map_err(|err| {
+                    AppError::new(
+                        ErrorCode::SyncDeferred,
+                        format!("Uzak SQL prepare hatasi: {err}"),
+                        true,
+                    )
+                    .with_source(SYNC_SOURCE_ID)
+                })?;
+
+                let sql_args: Vec<SqlValue> =
+                    stmt.args.iter().map(hrana_arg_to_sql_value).collect();
+                let col_count = prepared.column_count();
+
+                if col_count > 0 {
+                    let mapped = prepared
+                        .query_map(params_from_iter(sql_args.iter()), |row| {
+                            let mut cells = Vec::with_capacity(col_count);
+                            for idx in 0..col_count {
+                                let cell = row.get_ref(idx)?;
+                                cells.push(sql_value_ref_to_hrana(cell));
+                            }
+                            Ok(cells)
+                        })
+                        .map_err(|err| {
+                            AppError::new(
+                                ErrorCode::SyncDeferred,
+                                format!("Uzak SQL sorgu hatasi: {err}"),
+                                true,
+                            )
+                            .with_source(SYNC_SOURCE_ID)
+                        })?;
+
+                    let mut rows = Vec::new();
+                    for row in mapped {
+                        rows.push(row.map_err(|err| {
+                            AppError::new(
+                                ErrorCode::SyncDeferred,
+                                format!("Uzak SQL satir okuma hatasi: {err}"),
+                                true,
+                            )
+                            .with_source(SYNC_SOURCE_ID)
+                        })?);
+                    }
                     results.push(PipelineQueryResult { rows });
                 } else {
+                    prepared
+                        .execute(params_from_iter(sql_args.iter()))
+                        .map_err(|err| {
+                            AppError::new(
+                                ErrorCode::SyncDeferred,
+                                format!("Uzak SQL yazma hatasi: {err}"),
+                                true,
+                            )
+                            .with_source(SYNC_SOURCE_ID)
+                        })?;
                     results.push(PipelineQueryResult { rows: Vec::new() });
                 }
             }
+
             Ok(results)
         }
     }
 
-    fn val_text(s: &str) -> Value {
-        json!({ "type": "text", "value": s })
-    }
-    fn val_opt_text(s: &Option<String>) -> Value {
-        match s {
-            Some(v) => val_text(v),
-            None => json!({ "type": "null" }),
-        }
-    }
-    fn val_int(v: i64) -> Value {
-        json!({ "type": "integer", "value": v.to_string() })
-    }
-    fn val_float(v: f64) -> Value {
-        json!({ "type": "float", "value": v })
-    }
-    fn val_opt_float(v: Option<f64>) -> Value {
-        match v {
-            Some(f) => val_float(f),
-            None => json!({ "type": "null" }),
-        }
-    }
-
-    fn encode_select_rows(sql: &str, cs: &SyncChangeSet) -> Vec<Vec<Value>> {
-        if sql.contains("FROM products") {
-            cs.products
-                .iter()
-                .map(|p| {
-                    vec![
-                        val_text(&p.product_key),
-                        val_opt_text(&p.barcode),
-                        val_text(&p.title),
-                        val_opt_text(&p.brand),
-                        val_text(&p.canonical_name),
-                        val_opt_text(&p.canonical_category),
-                        val_text(p.unit_type.as_db_str()),
-                        val_opt_float(p.net_quantity),
-                        val_int(i64::from(p.pack_count)),
-                        val_opt_text(&p.image_url),
-                        val_text(&p.source_adapter),
-                        val_text(&p.first_seen_at),
-                        val_text(&p.updated_at),
-                    ]
-                })
-                .collect()
-        } else if sql.contains("FROM stores") {
-            cs.stores
-                .iter()
-                .map(|s| {
-                    vec![
-                        val_text(&s.id),
-                        val_text(s.chain.as_db_str()),
-                        val_text(&s.branch_name),
-                        val_opt_text(&s.address),
-                        val_opt_float(s.latitude),
-                        val_opt_float(s.longitude),
-                        val_opt_text(&s.location_profile_id),
-                        val_text(&s.source_adapter),
-                        val_text(&s.updated_at),
-                    ]
-                })
-                .collect()
-        } else if sql.contains("FROM location_profiles") {
-            cs.location_profiles
-                .iter()
-                .map(|lp| {
-                    vec![
-                        val_text(&lp.id),
-                        val_text(&lp.label),
-                        val_text(&lp.city),
-                        val_text(&lp.district),
-                        val_float(lp.latitude),
-                        val_float(lp.longitude),
-                        val_float(lp.radius_km),
-                        val_int(if lp.is_active { 1 } else { 0 }),
-                        val_text(&lp.created_at),
-                        val_text(&lp.updated_at),
-                    ]
-                })
-                .collect()
-        } else if sql.contains("FROM basket_items") {
-            cs.basket_items
-                .iter()
-                .map(|bi| {
-                    vec![
-                        val_text(&bi.id),
-                        val_text(&bi.product_key),
-                        val_int(i64::from(bi.quantity)),
-                        val_opt_text(&bi.note),
-                        val_int(if bi.is_checked { 1 } else { 0 }),
-                        val_int(bi.sort_order),
-                        val_text(&bi.created_at),
-                        val_text(&bi.updated_at),
-                    ]
-                })
-                .collect()
-        } else if sql.contains("FROM top_queries") {
-            cs.top_queries
-                .iter()
-                .map(|tq| {
-                    vec![
-                        val_text(&tq.normalized_query),
-                        val_text(&tq.display_label),
-                        val_opt_text(&tq.canonical_product_key),
-                        val_int(tq.search_count as i64),
-                        val_int(tq.view_count as i64),
-                        val_int(if tq.is_pinned { 1 } else { 0 }),
-                        val_text(&tq.last_interacted_at),
-                    ]
-                })
-                .collect()
-        } else if sql.contains("FROM optimizer_settings") {
-            cs.optimizer_settings
-                .iter()
-                .map(|o| {
-                    vec![
-                        val_int(i64::from(o.max_stores)),
-                        val_float(o.min_savings_try),
-                        val_text(&o.updated_at),
-                    ]
-                })
-                .collect()
-        } else if sql.contains("FROM price_history") {
-            cs.price_history
-                .iter()
-                .map(|ph| {
-                    vec![
-                        val_text(&ph.id),
-                        val_text(&ph.product_key),
-                        val_text(&ph.store_id),
-                        val_text(ph.chain.as_db_str()),
-                        val_float(ph.price_try),
-                        val_opt_float(ph.unit_price_try),
-                        val_opt_text(&ph.unit_price_basis.map(|b| b.as_db_str().to_string())),
-                        val_int(if ph.is_discounted { 1 } else { 0 }),
-                        val_text(&ph.observed_at),
-                        val_text(&ph.last_seen_at),
-                        val_text(&ph.source_adapter),
-                    ]
-                })
-                .collect()
-        } else if sql.contains("FROM sync_tombstones") {
-            cs.tombstones
-                .iter()
-                .map(|t| {
-                    vec![
-                        val_text(&t.entity_type),
-                        val_text(&t.entity_id),
-                        val_text(&t.deleted_at),
-                    ]
-                })
-                .collect()
-        } else {
-            Vec::new()
-        }
+    async fn configured_service(
+        repo: Arc<SqliteRepository>,
+        dir: &Path,
+        transport: Arc<InMemoryRemoteTransport>,
+    ) -> SyncService {
+        let service = SyncService::with_transport(repo, dir, transport);
+        service
+            .save_config(SyncConfigInput {
+                database_url: "libsql://vmarket-test.turso.io".to_string(),
+                auth_token: Some("test-sync-token".to_string()),
+                clear_config: None,
+            })
+            .await
+            .expect("sync config");
+        service
     }
 
     #[test]
@@ -1730,5 +1869,389 @@ mod tests {
         // Yerel veri kesinlikle korunmali
         let profiles = repo.list_location_profiles().await.expect("profiles");
         assert_eq!(profiles.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn late_offline_push_is_not_missed_by_other_device() {
+        let dir_a = tempdir().expect("dir a");
+        let dir_b = tempdir().expect("dir b");
+        let repo_a = Arc::new(SqliteRepository::open_in_memory().expect("db a"));
+        let repo_b = Arc::new(SqliteRepository::open_in_memory().expect("db b"));
+        let remote = Arc::new(InMemoryRemoteTransport::new());
+
+        let svc_a = configured_service(repo_a.clone(), dir_a.path(), remote.clone()).await;
+        let svc_b = configured_service(repo_b.clone(), dir_b.path(), remote.clone()).await;
+
+        let t_1000 = "2026-12-27T10:00:00Z".to_string();
+        let t_1030 = "2026-12-27T10:30:00Z".to_string();
+
+        // 1. Cihaz A cevrimdisiyken 10:00 zaman damgali profil + urun + sepet kalemi olusturur
+        let offline_changes = SyncChangeSet {
+            products: vec![Product {
+                product_key: "p-offline-sut".to_string(),
+                barcode: None,
+                title: "Sütaş Tam Yağlı Süt 1 L".to_string(),
+                brand: Some("Sütaş".to_string()),
+                canonical_name: fold_turkish_ascii("Sütaş Tam Yağlı Süt 1 L"),
+                canonical_category: Some("Süt".to_string()),
+                unit_type: UnitType::Milliliter,
+                net_quantity: Some(1000.0),
+                pack_count: 1,
+                image_url: None,
+                source_adapter: "marketfiyati".to_string(),
+                first_seen_at: t_1000.clone(),
+                updated_at: t_1000.clone(),
+            }],
+            location_profiles: vec![LocationProfile {
+                id: "loc-offline-a".to_string(),
+                label: "Ev".to_string(),
+                city: "İstanbul".to_string(),
+                district: "Kadıköy".to_string(),
+                latitude: 40.99,
+                longitude: 29.03,
+                radius_km: 5.0,
+                is_active: true,
+                created_at: t_1000.clone(),
+                updated_at: t_1000.clone(),
+            }],
+            basket_items: vec![BasketItem {
+                id: "bi-offline-1".to_string(),
+                product_key: "p-offline-sut".to_string(),
+                quantity: 2,
+                note: Some("Günlük".to_string()),
+                is_checked: false,
+                sort_order: 0,
+                created_at: t_1000.clone(),
+                updated_at: t_1000.clone(),
+            }],
+            ..SyncChangeSet::default()
+        };
+        repo_a
+            .apply_remote_sync_changes(&offline_changes)
+            .await
+            .expect("seed a offline");
+
+        // 2. Cihaz B 10:30'da kendi profilini kaydedip senkronize olur (last_pulled_rev = 1)
+        repo_b
+            .upsert_location_profile(LocationProfile {
+                id: "loc-b".to_string(),
+                label: "İş".to_string(),
+                city: "Ankara".to_string(),
+                district: "Çankaya".to_string(),
+                latitude: 39.92,
+                longitude: 32.85,
+                radius_km: 5.0,
+                is_active: true,
+                created_at: t_1030.clone(),
+                updated_at: t_1030.clone(),
+            })
+            .await
+            .expect("prof b");
+        let b_sync_1 = svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync 1");
+        assert!(b_sync_1.pushed_rows >= 1);
+        let b_state_1 = repo_b.get_sync_state().await.expect("b state 1");
+        assert_eq!(b_state_1.last_pulled_rev, 1);
+
+        // 3. Cihaz A 11:00'de ag gelince 10:00 kayitlarini push eder (server_rev = 2)
+        let a_sync = svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync");
+        assert!(a_sync.pushed_rows >= 3);
+        let a_state = repo_a.get_sync_state().await.expect("a state");
+        assert_eq!(a_state.last_pulled_rev, 2);
+
+        // 4. Cihaz B 11:05'te tekrar sync olur -> 10:00 tarihli profil + sepet kalemini eksiksiz alir
+        let b_sync_2 = svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync 2");
+        assert!(b_sync_2.pulled_rows >= 3);
+        let b_state_2 = repo_b.get_sync_state().await.expect("b state 2");
+        assert_eq!(b_state_2.last_pulled_rev, 2);
+
+        let b_profiles = repo_b.list_location_profiles().await.expect("b profiles");
+        assert!(b_profiles.iter().any(|p| p.id == "loc-offline-a"));
+
+        let b_basket = repo_b.list_basket_items(None).await.expect("b basket");
+        assert_eq!(b_basket.len(), 1);
+        assert_eq!(b_basket[0].item.id, "bi-offline-1");
+        assert_eq!(b_basket[0].item.quantity, 2);
+        assert_eq!(b_basket[0].item.note.as_deref(), Some("Günlük"));
+    }
+
+    #[tokio::test]
+    async fn synced_store_profile_link_serves_offers_immediately_and_preserves_lww() {
+        let dir_a = tempdir().expect("dir a");
+        let dir_b = tempdir().expect("dir b");
+        let repo_a = Arc::new(SqliteRepository::open_in_memory().expect("db a"));
+        let repo_b = Arc::new(SqliteRepository::open_in_memory().expect("db b"));
+        let remote = Arc::new(InMemoryRemoteTransport::new());
+
+        let svc_a = configured_service(repo_a.clone(), dir_a.path(), remote.clone()).await;
+        let svc_b = configured_service(repo_b.clone(), dir_b.path(), remote.clone()).await;
+
+        let t_old = "2026-12-27T09:00:00Z".to_string();
+        let t_now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        let t_newer = "2027-01-01T12:00:00Z".to_string();
+
+        repo_a
+            .upsert_location_profile(LocationProfile {
+                id: "loc-sync".to_string(),
+                label: "Merkez".to_string(),
+                city: "İzmir".to_string(),
+                district: "Konak".to_string(),
+                latitude: 38.42,
+                longitude: 27.14,
+                radius_km: 5.0,
+                is_active: true,
+                created_at: t_now.clone(),
+                updated_at: t_now.clone(),
+            })
+            .await
+            .expect("prof a");
+        repo_a
+            .upsert_stores(&[Store {
+                id: "bim-konak-1".to_string(),
+                chain: MarketChain::Bim,
+                branch_name: "Konak BİM".to_string(),
+                address: None,
+                latitude: Some(38.42),
+                longitude: Some(27.14),
+                location_profile_id: Some("loc-sync".to_string()),
+                source_adapter: "marketfiyati".to_string(),
+                updated_at: t_now.clone(),
+            }])
+            .await
+            .expect("store a");
+        repo_a
+            .upsert_products(&[Product {
+                product_key: "p-kasar-sync".to_string(),
+                barcode: None,
+                title: "Teksüt Kaşar Peyniri 700 g".to_string(),
+                brand: Some("Teksüt".to_string()),
+                canonical_name: fold_turkish_ascii("Teksüt Kaşar Peyniri 700 g"),
+                canonical_category: Some("Peynir".to_string()),
+                unit_type: UnitType::Gram,
+                net_quantity: Some(700.0),
+                pack_count: 1,
+                image_url: None,
+                source_adapter: "marketfiyati".to_string(),
+                first_seen_at: t_now.clone(),
+                updated_at: t_now.clone(),
+            }])
+            .await
+            .expect("prod a");
+        repo_a
+            .record_price_observations(&[PriceObservation {
+                product_key: "p-kasar-sync".to_string(),
+                store_id: "bim-konak-1".to_string(),
+                chain: MarketChain::Bim,
+                price_try: 419.0,
+                unit_price_try: Some(598.57),
+                unit_price_basis: Some(UnitPriceBasis::Kg),
+                is_discounted: false,
+                observed_at: t_now.clone(),
+                source_adapter: "marketfiyati".to_string(),
+            }])
+            .await
+            .expect("price a");
+
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("push a");
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("pull b");
+
+        let active_b = repo_b
+            .get_active_location_profile()
+            .await
+            .expect("active b")
+            .expect("profile exists on b");
+        assert_eq!(active_b.id, "loc-sync");
+
+        // Cihaz B canli arama yapmadan teklifleri aninda dondurmeli
+        let offers_b = repo_b
+            .get_latest_offers_for_products(&["p-kasar-sync".to_string()], &active_b.id)
+            .await
+            .expect("offers b");
+        assert_eq!(offers_b.len(), 1);
+        assert_eq!(offers_b[0].offers.len(), 1);
+        assert_eq!(offers_b[0].offers[0].store_id, "bim-konak-1");
+        assert_eq!(offers_b[0].offers[0].price_try, 419.0);
+
+        // LWW kontrolu: yerelde daha yeni bir sube adi varken daha eski uzak guncelleme ezmemeli
+        repo_b
+            .upsert_stores(&[Store {
+                id: "bim-konak-1".to_string(),
+                chain: MarketChain::Bim,
+                branch_name: "Konak Yeni BİM".to_string(),
+                address: None,
+                latitude: Some(38.42),
+                longitude: Some(27.14),
+                location_profile_id: Some("loc-sync".to_string()),
+                source_adapter: "marketfiyati".to_string(),
+                updated_at: t_newer,
+            }])
+            .await
+            .expect("newer store b");
+        repo_b
+            .apply_remote_sync_changes(&SyncChangeSet {
+                stores: vec![Store {
+                    id: "bim-konak-1".to_string(),
+                    chain: MarketChain::Bim,
+                    branch_name: "Eski Konak BİM".to_string(),
+                    address: None,
+                    latitude: Some(38.42),
+                    longitude: Some(27.14),
+                    location_profile_id: Some("loc-sync".to_string()),
+                    source_adapter: "marketfiyati".to_string(),
+                    updated_at: t_old,
+                }],
+                ..SyncChangeSet::default()
+            })
+            .await
+            .expect("apply stale store");
+        let after_lww = repo_b
+            .get_latest_offers_for_products(&["p-kasar-sync".to_string()], &active_b.id)
+            .await
+            .expect("offers after lww");
+        assert_eq!(after_lww[0].offers[0].branch_name, "Konak Yeni BİM");
+    }
+
+    #[tokio::test]
+    async fn upgrades_v1_remote_schema_without_server_rev_and_pulls_existing_rows() {
+        let dir = tempdir().expect("dir");
+        let repo = Arc::new(SqliteRepository::open_in_memory().expect("db"));
+        let remote = Arc::new(InMemoryRemoteTransport::new());
+
+        // v1.0 tarzi uzak sema (server_rev kolonu ve sync_meta tablosu yok)
+        remote.exec_raw(
+            "CREATE TABLE location_profiles (
+                id TEXT PRIMARY KEY,
+                label TEXT NOT NULL,
+                city TEXT NOT NULL,
+                district TEXT NOT NULL,
+                latitude REAL NOT NULL,
+                longitude REAL NOT NULL,
+                radius_km REAL NOT NULL DEFAULT 5.0,
+                is_active INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE stores (
+                id TEXT PRIMARY KEY,
+                chain TEXT NOT NULL,
+                branch_name TEXT NOT NULL,
+                address TEXT,
+                latitude REAL,
+                longitude REAL,
+                location_profile_id TEXT,
+                source_adapter TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE products (
+                product_key TEXT PRIMARY KEY,
+                barcode TEXT,
+                title TEXT NOT NULL,
+                brand TEXT,
+                canonical_name TEXT NOT NULL,
+                canonical_category TEXT,
+                unit_type TEXT NOT NULL,
+                net_quantity REAL,
+                pack_count INTEGER NOT NULL DEFAULT 1,
+                image_url TEXT,
+                source_adapter TEXT NOT NULL,
+                first_seen_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE basket_items (
+                id TEXT PRIMARY KEY,
+                product_key TEXT NOT NULL,
+                quantity INTEGER NOT NULL DEFAULT 1,
+                note TEXT,
+                is_checked INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE top_queries (
+                normalized_query TEXT PRIMARY KEY,
+                display_label TEXT NOT NULL,
+                canonical_product_key TEXT,
+                search_count INTEGER NOT NULL DEFAULT 0,
+                view_count INTEGER NOT NULL DEFAULT 0,
+                is_pinned INTEGER NOT NULL DEFAULT 0,
+                last_interacted_at TEXT NOT NULL
+            );
+            CREATE TABLE optimizer_settings (
+                id TEXT PRIMARY KEY,
+                max_stores INTEGER NOT NULL DEFAULT 2,
+                min_savings_try REAL NOT NULL DEFAULT 50.0,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE price_history (
+                id TEXT PRIMARY KEY,
+                product_key TEXT NOT NULL,
+                store_id TEXT NOT NULL,
+                chain TEXT NOT NULL,
+                price_try REAL NOT NULL,
+                unit_price_try REAL,
+                unit_price_basis TEXT,
+                is_discounted INTEGER NOT NULL DEFAULT 0,
+                observed_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                source_adapter TEXT NOT NULL
+            );
+            CREATE TABLE sync_tombstones (
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                deleted_at TEXT NOT NULL,
+                PRIMARY KEY (entity_type, entity_id)
+            );
+            INSERT INTO location_profiles VALUES (
+                'loc-v1', 'Eski Profil', 'Bursa', 'Nilüfer', 40.21, 28.98, 5.0, 1,
+                '2026-12-20T08:00:00Z', '2026-12-20T08:00:00Z'
+            );
+            INSERT INTO products VALUES (
+                'p-v1', NULL, 'V1 Yoğurt 1 Kg', 'Marka', 'v1 yogurt 1 kg', 'Yoğurt',
+                'GRAM', 1000.0, 1, NULL, 'marketfiyati',
+                '2026-12-20T08:00:00Z', '2026-12-20T08:00:00Z'
+            );
+            INSERT INTO basket_items VALUES (
+                'bi-v1', 'p-v1', 1, 'v1 kayit', 0, 0,
+                '2026-12-20T08:00:00Z', '2026-12-20T08:00:00Z'
+            );",
+        );
+
+        let svc = configured_service(repo.clone(), dir.path(), remote.clone()).await;
+
+        // Ilk sync: v1.0 uzak tablolari server_rev ile yukseltip mevcut kayitlari cekmeli
+        let first = svc
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("v1 schema upgrade sync");
+        assert!(first.pulled_rows >= 3);
+
+        let profiles = repo.list_location_profiles().await.expect("profiles");
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].id, "loc-v1");
+
+        let basket = repo.list_basket_items(None).await.expect("basket");
+        assert_eq!(basket.len(), 1);
+        assert_eq!(basket[0].item.id, "bi-v1");
+
+        // Ikinci sync: server_rev zaten mevcutken hata vermeden idempotent calismali
+        let second = svc
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("second sync idempotent");
+        assert_eq!(second.status.last_error_code, None);
     }
 }

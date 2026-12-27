@@ -1,0 +1,1 @@
+ALTER TABLE sync_state ADD COLUMN last_pulled_rev INTEGER NOT NULL DEFAULT 0;
