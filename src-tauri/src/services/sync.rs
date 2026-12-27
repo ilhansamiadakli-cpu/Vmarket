@@ -353,6 +353,40 @@ pub trait SyncRemoteTransport: Send + Sync {
         statements: &[PipelineStatement],
         cancel: CancellationToken,
     ) -> Result<Vec<PipelineQueryResult>, AppError>;
+
+    async fn execute_transaction(
+        &self,
+        creds: &SyncCredentials,
+        statements: &[PipelineStatement],
+        read_only: bool,
+        cancel: CancellationToken,
+    ) -> Result<Vec<PipelineQueryResult>, AppError>;
+}
+
+struct PipelineBatchResponse {
+    results: Vec<PipelineQueryResult>,
+    baton: Option<String>,
+    base_url: Option<String>,
+}
+
+struct PipelineBatchError {
+    error: AppError,
+    baton: Option<String>,
+    base_url: Option<String>,
+}
+
+fn resolve_baton_endpoint(base_url: &str, fallback: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let allowed = trimmed.starts_with("https://")
+        || (cfg!(test) && trimmed.starts_with("http://127.0.0.1"));
+    if !allowed {
+        return fallback.to_string();
+    }
+    if trimmed.ends_with("/v2/pipeline") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/v2/pipeline")
+    }
 }
 
 #[derive(Clone)]
@@ -376,6 +410,210 @@ impl TursoHttpTransport {
             })?;
         Ok(Self { client })
     }
+
+    async fn send_pipeline_batch(
+        &self,
+        endpoint: &str,
+        auth_header: &str,
+        auth_token: &str,
+        baton: Option<&str>,
+        chunk: &[PipelineStatement],
+        close_stream: bool,
+        cancel: CancellationToken,
+    ) -> Result<PipelineBatchResponse, PipelineBatchError> {
+        let mut requests: Vec<Value> = chunk.iter().map(|s| s.to_request_json()).collect();
+        if close_stream {
+            requests.push(json!({ "type": "close" }));
+        }
+        let body = match baton {
+            Some(b) => json!({ "baton": b, "requests": requests }),
+            None => json!({ "requests": requests }),
+        };
+
+        let response = tokio::select! {
+            _ = cancel.cancelled() => {
+                return Err(PipelineBatchError {
+                    error: AppError::new(
+                        ErrorCode::SyncDeferred,
+                        "Senkronizasyon istegi iptal edildi",
+                        true,
+                    ).with_source(SYNC_SOURCE_ID),
+                    baton: None,
+                    base_url: None,
+                });
+            }
+            res = self.client
+                .post(endpoint)
+                .header(CONTENT_TYPE, "application/json")
+                .header(AUTHORIZATION, auth_header)
+                .json(&body)
+                .send() => {
+                res.map_err(|err| {
+                    let msg = if err.is_timeout() {
+                        "Senkronizasyon sunucusu zaman asimina ugradi"
+                    } else {
+                        "Senkronizasyon sunucusuna baglanilamadi"
+                    };
+                    PipelineBatchError {
+                        error: AppError::new(ErrorCode::SyncDeferred, msg, true)
+                            .with_source(SYNC_SOURCE_ID),
+                        baton: None,
+                        base_url: None,
+                    }
+                })?
+            }
+        };
+
+        let status = response.status();
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            return Err(PipelineBatchError {
+                error: AppError::new(
+                    ErrorCode::SyncDeferred,
+                    "Turso kimlik dogrulamasi basarisiz (token kontrol edin)",
+                    false,
+                )
+                .with_source(SYNC_SOURCE_ID),
+                baton: None,
+                base_url: None,
+            });
+        }
+        if !status.is_success() {
+            return Err(PipelineBatchError {
+                error: AppError::new(
+                    ErrorCode::SyncDeferred,
+                    format!("Turso senkronizasyon HTTP hatasi: {}", status.as_u16()),
+                    true,
+                )
+                .with_source(SYNC_SOURCE_ID),
+                baton: None,
+                base_url: None,
+            });
+        }
+
+        let json_body: Value = tokio::select! {
+            _ = cancel.cancelled() => {
+                return Err(PipelineBatchError {
+                    error: AppError::new(
+                        ErrorCode::SyncDeferred,
+                        "Senkronizasyon yaniti iptal edildi",
+                        true,
+                    ).with_source(SYNC_SOURCE_ID),
+                    baton: None,
+                    base_url: None,
+                });
+            }
+            res = response.json() => {
+                res.map_err(|_| PipelineBatchError {
+                    error: AppError::new(
+                        ErrorCode::SyncDeferred,
+                        "Turso yaniti cozumlenemedi",
+                        true,
+                    )
+                    .with_source(SYNC_SOURCE_ID),
+                    baton: None,
+                    base_url: None,
+                })?
+            }
+        };
+
+        let next_baton = json_body
+            .get("baton")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let next_base_url = json_body
+            .get("base_url")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+
+        let Some(results) = json_body.get("results").and_then(Value::as_array) else {
+            return Err(PipelineBatchError {
+                error: AppError::new(
+                    ErrorCode::SyncDeferred,
+                    "Turso yanitinda results alani bulunamadi",
+                    true,
+                )
+                .with_source(SYNC_SOURCE_ID),
+                baton: next_baton,
+                base_url: next_base_url,
+            });
+        };
+
+        if results.len() < chunk.len() {
+            return Err(PipelineBatchError {
+                error: AppError::new(
+                    ErrorCode::SyncDeferred,
+                    "Turso yanitinda eksik sonuc sayisi",
+                    true,
+                )
+                .with_source(SYNC_SOURCE_ID),
+                baton: next_baton,
+                base_url: next_base_url,
+            });
+        }
+
+        let mut parsed = Vec::with_capacity(chunk.len());
+        for res in results.iter().take(chunk.len()) {
+            let rtype = res.get("type").and_then(Value::as_str).unwrap_or("");
+            if rtype == "error" {
+                let raw_err = res
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Uzak veritabani sorgu hatasi");
+                let safe_err = redact_token_if_present(raw_err, auth_token);
+                tracing::warn!(error = %safe_err, "SYNC_DEFERRED: Turso pipeline sorgusu hata dondu");
+                return Err(PipelineBatchError {
+                    error: AppError::new(
+                        ErrorCode::SyncDeferred,
+                        "Uzak veritabani senkronizasyonu ertelendi",
+                        true,
+                    )
+                    .with_source(SYNC_SOURCE_ID),
+                    baton: next_baton,
+                    base_url: next_base_url,
+                });
+            }
+
+            let rows = res
+                .get("response")
+                .and_then(|r| r.get("result"))
+                .and_then(|r| r.get("rows"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|row| row.as_array().cloned())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            parsed.push(PipelineQueryResult { rows });
+        }
+
+        Ok(PipelineBatchResponse {
+            results: parsed,
+            baton: next_baton,
+            base_url: next_base_url,
+        })
+    }
+
+    async fn best_effort_rollback(&self, endpoint: &str, auth_header: &str, baton: &str) {
+        let body = json!({
+            "baton": baton,
+            "requests": [
+                PipelineStatement::new("ROLLBACK", vec![]).to_request_json(),
+                { "type": "close" }
+            ]
+        });
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            self.client
+                .post(endpoint)
+                .header(CONTENT_TYPE, "application/json")
+                .header(AUTHORIZATION, auth_header)
+                .json(&body)
+                .send(),
+        )
+        .await;
+    }
 }
 
 #[async_trait]
@@ -394,117 +632,108 @@ impl SyncRemoteTransport for TursoHttpTransport {
         let mut out = Vec::with_capacity(statements.len());
 
         for chunk in statements.chunks(MAX_PIPELINE_BATCH) {
-            let mut requests: Vec<Value> = chunk.iter().map(|s| s.to_request_json()).collect();
-            requests.push(json!({ "type": "close" }));
-            let body = json!({ "requests": requests });
-
-            let response = tokio::select! {
-                _ = cancel.cancelled() => {
-                    return Err(AppError::new(
-                        ErrorCode::SyncDeferred,
-                        "Senkronizasyon istegi iptal edildi",
-                        true,
-                    ).with_source(SYNC_SOURCE_ID));
-                }
-                res = self.client
-                    .post(&endpoint)
-                    .header(CONTENT_TYPE, "application/json")
-                    .header(AUTHORIZATION, &auth_header)
-                    .json(&body)
-                    .send() => {
-                    res.map_err(|err| {
-                        let msg = if err.is_timeout() {
-                            "Senkronizasyon sunucusu zaman asimina ugradi"
-                        } else {
-                            "Senkronizasyon sunucusuna baglanilamadi"
-                        };
-                        AppError::new(ErrorCode::SyncDeferred, msg, true)
-                            .with_source(SYNC_SOURCE_ID)
-                    })?
-                }
-            };
-
-            let status = response.status();
-            if status.as_u16() == 401 || status.as_u16() == 403 {
-                return Err(AppError::new(
-                    ErrorCode::SyncDeferred,
-                    "Turso kimlik dogrulamasi basarisiz (token kontrol edin)",
-                    false,
-                )
-                .with_source(SYNC_SOURCE_ID));
-            }
-            if !status.is_success() {
-                return Err(AppError::new(
-                    ErrorCode::SyncDeferred,
-                    format!("Turso senkronizasyon HTTP hatasi: {}", status.as_u16()),
+            let batch = self
+                .send_pipeline_batch(
+                    &endpoint,
+                    &auth_header,
+                    &creds.auth_token,
+                    None,
+                    chunk,
                     true,
+                    cancel.child_token(),
                 )
-                .with_source(SYNC_SOURCE_ID));
-            }
-
-            let json_body: Value = tokio::select! {
-                _ = cancel.cancelled() => {
-                    return Err(AppError::new(
-                        ErrorCode::SyncDeferred,
-                        "Senkronizasyon yaniti iptal edildi",
-                        true,
-                    ).with_source(SYNC_SOURCE_ID));
-                }
-                res = response.json() => {
-                    res.map_err(|_| {
-                        AppError::new(
-                            ErrorCode::SyncDeferred,
-                            "Turso yaniti cozumlenemedi",
-                            true,
-                        )
-                        .with_source(SYNC_SOURCE_ID)
-                    })?
-                }
-            };
-
-            let Some(results) = json_body.get("results").and_then(Value::as_array) else {
-                return Err(AppError::new(
-                    ErrorCode::SyncDeferred,
-                    "Turso yanitinda results alani bulunamadi",
-                    true,
-                )
-                .with_source(SYNC_SOURCE_ID));
-            };
-
-            for res in results.iter().take(chunk.len()) {
-                let rtype = res.get("type").and_then(Value::as_str).unwrap_or("");
-                if rtype == "error" {
-                    let raw_err = res
-                        .get("error")
-                        .and_then(|e| e.get("message"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("Uzak veritabani sorgu hatasi");
-                    let safe_err = redact_token_if_present(raw_err, &creds.auth_token);
-                    tracing::warn!(error = %safe_err, "SYNC_DEFERRED: Turso pipeline sorgusu hata dondu");
-                    return Err(AppError::new(
-                        ErrorCode::SyncDeferred,
-                        "Uzak veritabani senkronizasyonu ertelendi",
-                        true,
-                    )
-                    .with_source(SYNC_SOURCE_ID));
-                }
-
-                let rows = res
-                    .get("response")
-                    .and_then(|r| r.get("result"))
-                    .and_then(|r| r.get("rows"))
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|row| row.as_array().cloned())
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                out.push(PipelineQueryResult { rows });
-            }
+                .await
+                .map_err(|e| e.error)?;
+            out.extend(batch.results);
         }
 
         Ok(out)
+    }
+
+    async fn execute_transaction(
+        &self,
+        creds: &SyncCredentials,
+        statements: &[PipelineStatement],
+        read_only: bool,
+        cancel: CancellationToken,
+    ) -> Result<Vec<PipelineQueryResult>, AppError> {
+        if statements.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut active_endpoint = normalize_pipeline_url(&creds.database_url)?;
+        let auth_header = format!("Bearer {}", creds.auth_token.trim());
+
+        let mut wrapped = Vec::with_capacity(statements.len() + 2);
+        wrapped.push(PipelineStatement::new(
+            if read_only {
+                "BEGIN"
+            } else {
+                "BEGIN IMMEDIATE"
+            },
+            vec![],
+        ));
+        wrapped.extend(statements.iter().cloned());
+        wrapped.push(PipelineStatement::new("COMMIT", vec![]));
+
+        let chunks: Vec<&[PipelineStatement]> = wrapped.chunks(MAX_PIPELINE_BATCH).collect();
+        let mut raw_results = Vec::with_capacity(wrapped.len());
+        let mut active_baton: Option<String> = None;
+
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let is_last = idx + 1 == chunks.len();
+            match self
+                .send_pipeline_batch(
+                    &active_endpoint,
+                    &auth_header,
+                    &creds.auth_token,
+                    active_baton.as_deref(),
+                    chunk,
+                    is_last,
+                    cancel.child_token(),
+                )
+                .await
+            {
+                Ok(batch) => {
+                    if let Some(ref base) = batch.base_url {
+                        active_endpoint = resolve_baton_endpoint(base, &active_endpoint);
+                    }
+                    active_baton = batch.baton;
+                    raw_results.extend(batch.results);
+
+                    if !is_last && active_baton.is_none() {
+                        return Err(AppError::new(
+                            ErrorCode::SyncDeferred,
+                            "Turso transaction oturumu beklenmedik sekilde kapandi",
+                            true,
+                        )
+                        .with_source(SYNC_SOURCE_ID));
+                    }
+                }
+                Err(batch_err) => {
+                    if let Some(ref base) = batch_err.base_url {
+                        active_endpoint = resolve_baton_endpoint(base, &active_endpoint);
+                    }
+                    if let Some(rollback_baton) = batch_err.baton.or(active_baton.take()) {
+                        self.best_effort_rollback(&active_endpoint, &auth_header, &rollback_baton)
+                            .await;
+                    }
+                    return Err(batch_err.error);
+                }
+            }
+        }
+
+        if raw_results.len() != statements.len() + 2 {
+            return Err(AppError::new(
+                ErrorCode::SyncDeferred,
+                "Turso transaction yanit sayisi beklenenden farkli",
+                true,
+            )
+            .with_source(SYNC_SOURCE_ID));
+        }
+
+        raw_results.pop(); // sentetik COMMIT
+        raw_results.remove(0); // sentetik BEGIN / BEGIN IMMEDIATE
+        Ok(raw_results)
     }
 }
 
@@ -1373,7 +1602,7 @@ impl SyncService {
             self.ensure_remote_schema(&creds, cancel.child_token())
                 .await?;
 
-            // 2. Yerel delta degisikliklerini gonder (en az 1 satir varsa current_rev artar)
+            // 2. Yerel delta degisikliklerini tek atomik transaction icinde gonder
             let local_changes = self
                 .repo
                 .collect_sync_changes_since(state.last_pushed_at.as_deref())
@@ -1382,15 +1611,15 @@ impl SyncService {
             let push_stmts = build_push_statements(&local_changes);
             if !push_stmts.is_empty() {
                 self.transport
-                    .execute_pipeline(&creds, &push_stmts, cancel.child_token())
+                    .execute_transaction(&creds, &push_stmts, false, cancel.child_token())
                     .await?;
             }
 
-            // 3. Uzak delta degisikliklerini server_rev cursor'i ile cek ve uygula
+            // 3. Uzak delta degisikliklerini tek tutarli okuma anlik goruntusunden cek ve uygula
             let pull_stmts = build_pull_statements(state.last_pulled_rev);
             let pull_results = self
                 .transport
-                .execute_pipeline(&creds, &pull_stmts, cancel.child_token())
+                .execute_transaction(&creds, &pull_stmts, true, cancel.child_token())
                 .await?;
             let (remote_changes, remote_rev) = decode_pull_results(&pull_results);
             let pulled_rows = self.repo.apply_remote_sync_changes(&remote_changes).await?;
@@ -1452,6 +1681,9 @@ mod tests {
     struct InMemoryRemoteTransport {
         conn: Arc<Mutex<Connection>>,
         fail_with_token_leak: Mutex<Option<String>>,
+        pause_after_rev_bump:
+            Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+        fail_on_chunk_index: Mutex<Option<usize>>,
     }
 
     impl InMemoryRemoteTransport {
@@ -1461,12 +1693,77 @@ mod tests {
                     Connection::open_in_memory().expect("remote sqlite in-memory"),
                 )),
                 fail_with_token_leak: Mutex::new(None),
+                pause_after_rev_bump: Mutex::new(None),
+                fail_on_chunk_index: Mutex::new(None),
             }
         }
 
         fn exec_raw(&self, sql: &str) {
             let guard = self.conn.lock().expect("remote conn lock");
             guard.execute_batch(sql).expect("remote raw sql");
+        }
+
+        fn execute_statement_on_conn(
+            conn: &Connection,
+            stmt: &PipelineStatement,
+        ) -> Result<PipelineQueryResult, AppError> {
+            let mut prepared = conn.prepare(&stmt.sql).map_err(|err| {
+                AppError::new(
+                    ErrorCode::SyncDeferred,
+                    format!("Uzak SQL prepare hatasi: {err}"),
+                    true,
+                )
+                .with_source(SYNC_SOURCE_ID)
+            })?;
+
+            let sql_args: Vec<SqlValue> =
+                stmt.args.iter().map(hrana_arg_to_sql_value).collect();
+            let col_count = prepared.column_count();
+
+            if col_count > 0 {
+                let mapped = prepared
+                    .query_map(params_from_iter(sql_args.iter()), |row| {
+                        let mut cells = Vec::with_capacity(col_count);
+                        for idx in 0..col_count {
+                            let cell = row.get_ref(idx)?;
+                            cells.push(sql_value_ref_to_hrana(cell));
+                        }
+                        Ok(cells)
+                    })
+                    .map_err(|err| {
+                        AppError::new(
+                            ErrorCode::SyncDeferred,
+                            format!("Uzak SQL sorgu hatasi: {err}"),
+                            true,
+                        )
+                        .with_source(SYNC_SOURCE_ID)
+                    })?;
+
+                let mut rows = Vec::new();
+                for row in mapped {
+                    rows.push(row.map_err(|err| {
+                        AppError::new(
+                            ErrorCode::SyncDeferred,
+                            format!("Uzak SQL satir okuma hatasi: {err}"),
+                            true,
+                        )
+                        .with_source(SYNC_SOURCE_ID)
+                    })?);
+                }
+                Ok(PipelineQueryResult { rows })
+            } else {
+                prepared
+                    .execute(params_from_iter(sql_args.iter()))
+                    .map_err(|err| {
+                        AppError::new(
+                            ErrorCode::SyncDeferred,
+                            format!("Uzak SQL yazma hatasi: {err}"),
+                            true,
+                        )
+                        .with_source(SYNC_SOURCE_ID)
+                    })?;
+                Ok(PipelineQueryResult { rows: Vec::new() })
+            }
         }
     }
 
@@ -1528,70 +1825,121 @@ mod tests {
                 }
             }
 
+            let mut results = Vec::with_capacity(statements.len());
+            for (chunk_idx, chunk) in statements.chunks(MAX_PIPELINE_BATCH).enumerate() {
+                if let Ok(mut fail_guard) = self.fail_on_chunk_index.lock() {
+                    if *fail_guard == Some(chunk_idx) {
+                        *fail_guard = None;
+                        return Err(AppError::new(
+                            ErrorCode::SyncDeferred,
+                            format!("Simule edilmis chunk #{chunk_idx} ag kesintisi"),
+                            true,
+                        )
+                        .with_source(SYNC_SOURCE_ID));
+                    }
+                }
+
+                for stmt in chunk {
+                    let (res, should_pause) = {
+                        let conn = self.conn.lock().map_err(|_| {
+                            AppError::new(
+                                ErrorCode::SyncDeferred,
+                                "Uzak test kilidi alinamadi",
+                                true,
+                            )
+                            .with_source(SYNC_SOURCE_ID)
+                        })?;
+                        let r = Self::execute_statement_on_conn(&conn, stmt)?;
+                        let pause = stmt.sql.contains("UPDATE sync_meta SET current_rev")
+                            && conn.is_autocommit();
+                        (r, pause)
+                    };
+                    results.push(res);
+
+                    if should_pause {
+                        let hook = self
+                            .pause_after_rev_bump
+                            .lock()
+                            .ok()
+                            .and_then(|mut g| g.take());
+                        if let Some((rev_bumped, resume_push)) = hook {
+                            rev_bumped.notify_one();
+                            resume_push.notified().await;
+                        }
+                    }
+                }
+            }
+
+            Ok(results)
+        }
+
+        async fn execute_transaction(
+            &self,
+            creds: &SyncCredentials,
+            statements: &[PipelineStatement],
+            read_only: bool,
+            _cancel: CancellationToken,
+        ) -> Result<Vec<PipelineQueryResult>, AppError> {
+            if statements.is_empty() {
+                return Ok(Vec::new());
+            }
+            if let Ok(guard) = self.fail_with_token_leak.lock() {
+                if let Some(err_msg) = guard.as_ref() {
+                    let safe = redact_token_if_present(err_msg, &creds.auth_token);
+                    return Err(AppError::new(ErrorCode::SyncDeferred, safe, true)
+                        .with_source(SYNC_SOURCE_ID));
+                }
+            }
+
             let conn = self.conn.lock().map_err(|_| {
                 AppError::new(ErrorCode::SyncDeferred, "Uzak test kilidi alinamadi", true)
                     .with_source(SYNC_SOURCE_ID)
             })?;
 
+            let begin_sql = if read_only { "BEGIN" } else { "BEGIN IMMEDIATE" };
+            conn.execute_batch(begin_sql).map_err(|err| {
+                AppError::new(
+                    ErrorCode::SyncDeferred,
+                    format!("Uzak transaction baslatilamadi: {err}"),
+                    true,
+                )
+                .with_source(SYNC_SOURCE_ID)
+            })?;
+
             let mut results = Vec::with_capacity(statements.len());
-            for stmt in statements {
-                let mut prepared = conn.prepare(&stmt.sql).map_err(|err| {
-                    AppError::new(
-                        ErrorCode::SyncDeferred,
-                        format!("Uzak SQL prepare hatasi: {err}"),
-                        true,
-                    )
-                    .with_source(SYNC_SOURCE_ID)
-                })?;
-
-                let sql_args: Vec<SqlValue> =
-                    stmt.args.iter().map(hrana_arg_to_sql_value).collect();
-                let col_count = prepared.column_count();
-
-                if col_count > 0 {
-                    let mapped = prepared
-                        .query_map(params_from_iter(sql_args.iter()), |row| {
-                            let mut cells = Vec::with_capacity(col_count);
-                            for idx in 0..col_count {
-                                let cell = row.get_ref(idx)?;
-                                cells.push(sql_value_ref_to_hrana(cell));
-                            }
-                            Ok(cells)
-                        })
-                        .map_err(|err| {
-                            AppError::new(
-                                ErrorCode::SyncDeferred,
-                                format!("Uzak SQL sorgu hatasi: {err}"),
-                                true,
-                            )
-                            .with_source(SYNC_SOURCE_ID)
-                        })?;
-
-                    let mut rows = Vec::new();
-                    for row in mapped {
-                        rows.push(row.map_err(|err| {
-                            AppError::new(
-                                ErrorCode::SyncDeferred,
-                                format!("Uzak SQL satir okuma hatasi: {err}"),
-                                true,
-                            )
-                            .with_source(SYNC_SOURCE_ID)
-                        })?);
+            for (chunk_idx, chunk) in statements.chunks(MAX_PIPELINE_BATCH).enumerate() {
+                if let Ok(mut fail_guard) = self.fail_on_chunk_index.lock() {
+                    if *fail_guard == Some(chunk_idx) {
+                        *fail_guard = None;
+                        let _ = conn.execute_batch("ROLLBACK");
+                        return Err(AppError::new(
+                            ErrorCode::SyncDeferred,
+                            format!("Simule edilmis chunk #{chunk_idx} ag kesintisi"),
+                            true,
+                        )
+                        .with_source(SYNC_SOURCE_ID));
                     }
-                    results.push(PipelineQueryResult { rows });
-                } else {
-                    prepared
-                        .execute(params_from_iter(sql_args.iter()))
-                        .map_err(|err| {
-                            AppError::new(
-                                ErrorCode::SyncDeferred,
-                                format!("Uzak SQL yazma hatasi: {err}"),
-                                true,
-                            )
-                            .with_source(SYNC_SOURCE_ID)
-                        })?;
-                    results.push(PipelineQueryResult { rows: Vec::new() });
                 }
+
+                for stmt in chunk {
+                    match Self::execute_statement_on_conn(&conn, stmt) {
+                        Ok(res) => results.push(res),
+                        Err(err) => {
+                            let _ = conn.execute_batch("ROLLBACK");
+                            return Err(err);
+                        }
+                    }
+                }
+            }
+
+            if let Err(err) = conn.execute_batch("COMMIT") {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(AppError::new(
+                    ErrorCode::SyncDeferred,
+                    format!("Uzak transaction commit hatasi: {err}"),
+                    true,
+                )
+                .with_source(SYNC_SOURCE_ID));
             }
 
             Ok(results)
@@ -2497,6 +2845,183 @@ mod tests {
         assert!(
             a_final.is_empty(),
             "Cihaz B sildikten sonra Cihaz A'da zombi sepet kaydi kalmamali"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_sync_cannot_observe_uncommitted_rev_bump_or_miss_rows() {
+        let dir_a = tempdir().expect("dir a");
+        let dir_b = tempdir().expect("dir b");
+        let repo_a = Arc::new(SqliteRepository::open_in_memory().expect("db a"));
+        let repo_b = Arc::new(SqliteRepository::open_in_memory().expect("db b"));
+        let remote = Arc::new(InMemoryRemoteTransport::new());
+
+        let svc_a = configured_service(repo_a.clone(), dir_a.path(), remote.clone()).await;
+        let svc_b = configured_service(repo_b.clone(), dir_b.path(), remote.clone()).await;
+
+        let t1 = "2026-12-27T10:00:00Z".to_string();
+        repo_a
+            .apply_remote_sync_changes(&SyncChangeSet {
+                products: vec![Product {
+                    product_key: "p-conc".to_string(),
+                    barcode: None,
+                    title: "Sütaş Tam Yağlı Süt 1 L".to_string(),
+                    brand: Some("Sütaş".to_string()),
+                    canonical_name: fold_turkish_ascii("Sütaş Tam Yağlı Süt 1 L"),
+                    canonical_category: Some("Süt".to_string()),
+                    unit_type: UnitType::Milliliter,
+                    net_quantity: Some(1000.0),
+                    pack_count: 1,
+                    image_url: None,
+                    source_adapter: "marketfiyati".to_string(),
+                    first_seen_at: t1.clone(),
+                    updated_at: t1.clone(),
+                }],
+                basket_items: vec![BasketItem {
+                    id: "bi-concurrent-1".to_string(),
+                    product_key: "p-conc".to_string(),
+                    quantity: 2,
+                    note: Some("Eszamanli".to_string()),
+                    is_checked: false,
+                    sort_order: 0,
+                    created_at: t1.clone(),
+                    updated_at: t1,
+                }],
+                ..SyncChangeSet::default()
+            })
+            .await
+            .expect("seed a");
+
+        // Cihaz A'nin push'u sirasinda current_rev artisi acik bir transaction disinda olursa
+        // Cihaz B'nin araya girip sync_now() calistirmasina izin ver
+        let rev_bumped = Arc::new(tokio::sync::Notify::new());
+        let resume_push = Arc::new(tokio::sync::Notify::new());
+        *remote.pause_after_rev_bump.lock().expect("hook lock") =
+            Some((rev_bumped.clone(), resume_push.clone()));
+
+        let mut a_handle =
+            tokio::spawn(async move { svc_a.sync_now(CancellationToken::new()).await });
+
+        tokio::select! {
+            _ = rev_bumped.notified() => {
+                svc_b
+                    .sync_now(CancellationToken::new())
+                    .await
+                    .expect("b mid-push sync");
+                resume_push.notify_one();
+                a_handle.await.expect("join a").expect("a sync");
+            }
+            res = &mut a_handle => {
+                res.expect("join a").expect("a sync");
+                svc_b
+                    .sync_now(CancellationToken::new())
+                    .await
+                    .expect("b sync after atomic a");
+            }
+        }
+
+        // Cihaz A'nin push'u tamamlandiktan sonra Cihaz B tekrar sync_now() calistirir
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b final sync");
+
+        let b_basket = repo_b.list_basket_items(None).await.expect("b basket");
+        assert_eq!(
+            b_basket.len(),
+            1,
+            "Cihaz B, Cihaz A'nin sepet kalemini revizyon yarisi yuzunden kacirmamali"
+        );
+        assert_eq!(b_basket[0].item.id, "bi-concurrent-1");
+    }
+
+    #[tokio::test]
+    async fn mid_push_chunk_failure_rolls_back_remote_atomically() {
+        let dir_a = tempdir().expect("dir a");
+        let dir_b = tempdir().expect("dir b");
+        let repo_a = Arc::new(SqliteRepository::open_in_memory().expect("db a"));
+        let repo_b = Arc::new(SqliteRepository::open_in_memory().expect("db b"));
+        let remote = Arc::new(InMemoryRemoteTransport::new());
+
+        let svc_a = configured_service(repo_a.clone(), dir_a.path(), remote.clone()).await;
+        let svc_b = configured_service(repo_b.clone(), dir_b.path(), remote.clone()).await;
+
+        let t1 = "2026-12-27T10:00:00Z".to_string();
+        let mut products = Vec::new();
+        let mut basket_items = Vec::new();
+        // 22 urun + 22 sepet kalemi + 1 sync_meta = 45 ifade (> MAX_PIPELINE_BATCH=40)
+        for idx in 1..=22 {
+            let key = format!("p-chunk-{idx:02}");
+            products.push(Product {
+                product_key: key.clone(),
+                barcode: None,
+                title: format!("Chunk Urun {idx}"),
+                brand: None,
+                canonical_name: format!("chunk urun {idx}"),
+                canonical_category: Some("Temel".to_string()),
+                unit_type: UnitType::Piece,
+                net_quantity: Some(1.0),
+                pack_count: 1,
+                image_url: None,
+                source_adapter: "marketfiyati".to_string(),
+                first_seen_at: t1.clone(),
+                updated_at: t1.clone(),
+            });
+            basket_items.push(BasketItem {
+                id: format!("bi-chunk-{idx:02}"),
+                product_key: key,
+                quantity: 1,
+                note: None,
+                is_checked: false,
+                sort_order: i64::from(idx),
+                created_at: t1.clone(),
+                updated_at: t1.clone(),
+            });
+        }
+        repo_a
+            .apply_remote_sync_changes(&SyncChangeSet {
+                products,
+                basket_items,
+                ..SyncChangeSet::default()
+            })
+            .await
+            .expect("seed 22 items");
+
+        // 2. chunk'ta (index 1) ag kesintisi simule et
+        *remote.fail_on_chunk_index.lock().expect("fail lock") = Some(1);
+
+        let push_err = svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect_err("2. chunk kesintisi hata dondurmeli");
+        assert_eq!(push_err.code, ErrorCode::SyncDeferred);
+
+        // Uzak veritabaninda artmis current_rev kalmamali (ROLLBACK geri almis olmali)
+        let remote_rev_after_abort: i64 = remote
+            .conn
+            .lock()
+            .expect("remote lock")
+            .query_row(
+                "SELECT current_rev FROM sync_meta WHERE id = 'default'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("remote current_rev");
+        assert_eq!(
+            remote_rev_after_abort, 0,
+            "yari kalan push uzak current_rev degerini artirmamis olmali"
+        );
+
+        // Cihaz B senkronlandiginda yari yazilmis hicbir sepet kalemi gelmemeli
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync");
+        let b_basket = repo_b.list_basket_items(None).await.expect("b basket");
+        assert_eq!(
+            b_basket.len(),
+            0,
+            "yari kalan push uzak veritabaninda hicbir sepet kalemi birakmamali"
         );
     }
 }
