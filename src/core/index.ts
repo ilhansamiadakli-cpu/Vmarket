@@ -16,6 +16,17 @@ export type { HealthStatus, MarketRadarApi, RequestController } from "./ipc";
 
 export { sortProducts } from "./sorting";
 
+export {
+  findDistrict,
+  findMatchingProfile,
+  findProvinceByName,
+  foldTurkish,
+  searchDistricts,
+  searchProvinces,
+  TR_PROVINCES,
+} from "./locations";
+export type { TrDistrict, TrProvince } from "./locations";
+
 export { createInitialState, MarketRadarStore } from "./store";
 export type { MarketRadarState, StoreListener } from "./store";
 
