@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { CHAIN_LABELS, formatPriceTry, formatUnitPrice } from "../../core";
 import type { BasketItemView, UpdateBasketItemInput } from "../../core";
-import { IconCheck, IconMinus, IconPlus, IconRefresh, IconTrash } from "./Icons";
+import { IconCheck, IconMinus, IconPlus, IconRefresh, IconShare, IconTrash } from "./Icons";
 
 interface BasketViewProps {
   items: BasketItemView[];
   isRefreshing: boolean;
+  shareText: string;
   onUpdate: (input: UpdateBasketItemInput) => Promise<void>;
   onRemove: (itemId: string) => Promise<void>;
   onClearChecked: () => Promise<void>;
@@ -16,6 +17,7 @@ interface BasketViewProps {
 export function BasketView({
   items,
   isRefreshing,
+  shareText,
   onUpdate,
   onRemove,
   onClearChecked,
@@ -25,8 +27,64 @@ export function BasketView({
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [confirmClearChecked, setConfirmClearChecked] = useState(false);
+  const [copiedNotice, setCopiedNotice] = useState(false);
 
   const checkedCount = items.filter((entry) => entry.item.isChecked).length;
+
+  useEffect(() => {
+    if (!copiedNotice) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setCopiedNotice(false);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [copiedNotice]);
+
+  const handleShare = async () => {
+    if (!shareText.trim()) {
+      return;
+    }
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({
+          title: "Vmarket Alışveriş Listesi",
+          text: shareText,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          return;
+        }
+        // WebView veya desteklenmeyen ortamda pano yedegine dus.
+      }
+    }
+
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareText);
+        setCopiedNotice(true);
+        return;
+      }
+    } catch {
+      // Asagidaki textarea yedegini dene.
+    }
+
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = shareText;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      setCopiedNotice(true);
+    } catch {
+      // Sessizce atla.
+    }
+  };
 
   useEffect(() => {
     if (!confirmClearChecked) {
@@ -80,6 +138,15 @@ export function BasketView({
           Sepetim ({items.length} kalem{checkedCount > 0 ? `, ${checkedCount} alındı` : ""})
         </span>
         <div className="basket-toolbar-actions">
+          <button
+            type="button"
+            className="btn-secondary btn-compact"
+            onClick={() => void handleShare()}
+            aria-label="Alışveriş listesini paylaş veya kopyala"
+          >
+            {copiedNotice ? <IconCheck size={13} /> : <IconShare size={13} />}
+            <span>{copiedNotice ? "Kopyalandı" : "Paylaş"}</span>
+          </button>
           <button
             type="button"
             className="btn-secondary btn-compact"

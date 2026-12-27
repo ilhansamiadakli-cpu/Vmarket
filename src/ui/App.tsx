@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { isTauriRuntime, MarketRadarStore, sortProducts, tauriApi } from "../core";
+import {
+  formatBasketShareText,
+  isTauriRuntime,
+  MarketRadarStore,
+  sortProducts,
+  tauriApi,
+} from "../core";
 import type { MarketRadarState } from "../core";
 import { BasketOptimizationPanel } from "./components/BasketOptimizationPanel";
 import { BasketView } from "./components/BasketView";
@@ -161,6 +167,16 @@ export function App() {
           ) ?? null)
         : null,
     [selectedItem, state.basketItems],
+  );
+
+  const basketShareText = useMemo(
+    () =>
+      formatBasketShareText({
+        items: state.basketItems,
+        optimization: state.optimization,
+        activeProfile: state.activeProfile,
+      }),
+    [state.basketItems, state.optimization, state.activeProfile],
   );
 
   const hasSearched = state.query.trim().length >= 2;
@@ -411,6 +427,7 @@ export function App() {
               <BasketView
                 items={state.basketItems}
                 isRefreshing={state.isRefreshingBasket}
+                shareText={basketShareText}
                 onUpdate={(input) => store.updateBasketItem(input)}
                 onRemove={(id) => store.removeBasketItem(id)}
                 onClearChecked={() => store.clearCheckedBasketItems()}
