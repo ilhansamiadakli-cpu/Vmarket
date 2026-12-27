@@ -4,6 +4,8 @@ import type { HealthStatus, MarketRadarApi } from "./ipc";
 import type {
   ActiveTab,
   BackupImportSummary,
+  BackupSettings,
+  BackupSnapshotMeta,
   BasketItemView,
   BasketOptimizationResult,
   BasketTemplateView,
@@ -45,6 +47,8 @@ export interface MarketRadarState {
   syncStatus: SyncStatus | null;
   isSyncing: boolean;
   syncNotice: string | null;
+  backupSnapshots: BackupSnapshotMeta[];
+  backupSettings: BackupSettings;
   isSearching: boolean;
   isBootstrapping: boolean;
   fromCache: boolean;
@@ -104,6 +108,11 @@ export function createInitialState(isWebPreview: boolean): MarketRadarState {
     syncStatus: null,
     isSyncing: false,
     syncNotice: null,
+    backupSnapshots: [],
+    backupSettings: {
+      autoBackupEnabled: true,
+      maxSnapshots: 10,
+    },
     isSearching: false,
     isBootstrapping: false,
     fromCache: false,
@@ -166,6 +175,8 @@ export class MarketRadarStore {
         templates,
         optimizerSettings,
         syncStatus,
+        backupSnapshots,
+        backupSettings,
       ] = await Promise.all([
         this.api.healthCheck(),
         this.api.listLocationProfiles(),
@@ -181,6 +192,14 @@ export class MarketRadarStore {
             }) satisfies OptimizerSettings,
         ),
         this.api.getSyncStatus().catch(() => null),
+        this.api.listBackupSnapshots().catch(() => [] as BackupSnapshotMeta[]),
+        this.api.getBackupSettings().catch(
+          () =>
+            ({
+              autoBackupEnabled: true,
+              maxSnapshots: 10,
+            }) satisfies BackupSettings,
+        ),
       ]);
       const activeProfile = profiles.find((p) => p.isActive) ?? profiles[0] ?? null;
       this.emit({
@@ -192,11 +211,14 @@ export class MarketRadarStore {
         templates,
         optimizerSettings,
         syncStatus,
+        backupSnapshots,
+        backupSettings,
         isBootstrapping: false,
       });
 
-      // Haftalik aktuel yenileme arka planda ve sessiz (UI bloklamaz)
+      // Haftalik aktuel yenileme ve gunluk oto-yedek arka planda sessiz (UI bloklamaz)
       void this.refreshAktuel(false);
+      void this.runAutoBackupIfDue();
       if (activeProfile && basketItems.length > 0) {
         void this.optimizeBasket();
       }
@@ -493,15 +515,43 @@ export class MarketRadarStore {
     }
   }
 
-  async saveBasketAsTemplate(name: string): Promise<BasketTemplateView | null> {
+  async saveBasketAsTemplate(
+    name: string,
+    productKeys?: string[],
+  ): Promise<BasketTemplateView | null> {
     if (this.state.isWebPreview) {
       return null;
     }
     try {
-      const saved = await this.api.saveBasketAsTemplate(name);
+      const saved = await this.api.saveBasketAsTemplate(name, productKeys);
       const templates = await this.api.listBasketTemplates();
       this.emit({ templates, errorBanner: null });
       return saved;
+    } catch (err) {
+      this.emit({ errorBanner: toBanner(err) });
+      return null;
+    }
+  }
+
+  async addTemplateItem(
+    templateId: string,
+    productKey: string,
+    quantity = 1,
+    note?: string | null,
+  ): Promise<BasketTemplateView | null> {
+    if (this.state.isWebPreview) {
+      return null;
+    }
+    try {
+      const updated = await this.api.addTemplateItem(
+        templateId,
+        productKey,
+        quantity,
+        note ?? null,
+      );
+      const templates = await this.api.listBasketTemplates();
+      this.emit({ templates, errorBanner: null });
+      return updated;
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
       return null;
@@ -704,6 +754,69 @@ export class MarketRadarStore {
       throw new Error("Geri yükleme yalnızca Tauri uygulamasında kullanılabilir.");
     }
     const summary = await this.api.importLocalBackupJson(jsonStr);
+    await this.reloadAfterBackupRestore();
+    return summary;
+  }
+
+  async createBackupSnapshot(): Promise<BackupSnapshotMeta> {
+    if (this.state.isWebPreview) {
+      throw new Error("Yedekleme yalnızca Tauri uygulamasında kullanılabilir.");
+    }
+    const created = await this.api.createBackupSnapshot("manual");
+    const backupSnapshots = await this.api
+      .listBackupSnapshots()
+      .catch(() => [created, ...this.state.backupSnapshots]);
+    this.emit({ backupSnapshots });
+    return created;
+  }
+
+  async restoreBackupSnapshot(snapshotId: string): Promise<BackupImportSummary> {
+    if (this.state.isWebPreview) {
+      throw new Error("Geri yükleme yalnızca Tauri uygulamasında kullanılabilir.");
+    }
+    const summary = await this.api.restoreBackupSnapshot(snapshotId);
+    await this.reloadAfterBackupRestore();
+    return summary;
+  }
+
+  async deleteBackupSnapshot(snapshotId: string): Promise<void> {
+    if (this.state.isWebPreview) {
+      return;
+    }
+    await this.api.deleteBackupSnapshot(snapshotId);
+    const backupSnapshots = await this.api
+      .listBackupSnapshots()
+      .catch(() => this.state.backupSnapshots.filter((s) => s.id !== snapshotId));
+    this.emit({ backupSnapshots });
+  }
+
+  async setAutoBackupEnabled(enabled: boolean): Promise<BackupSettings> {
+    if (this.state.isWebPreview) {
+      return this.state.backupSettings;
+    }
+    const backupSettings = await this.api.saveBackupSettings(enabled);
+    this.emit({ backupSettings });
+    return backupSettings;
+  }
+
+  private async runAutoBackupIfDue(): Promise<void> {
+    if (this.state.isWebPreview) {
+      return;
+    }
+    try {
+      const created = await this.api.maybeRunAutoBackup();
+      if (created) {
+        const backupSnapshots = await this.api
+          .listBackupSnapshots()
+          .catch(() => [created, ...this.state.backupSnapshots]);
+        this.emit({ backupSnapshots });
+      }
+    } catch {
+      // Oto-yedek ikincildir; hata banner'iyla kullaniciyi bolmez.
+    }
+  }
+
+  private async reloadAfterBackupRestore(): Promise<void> {
     const [profiles, basketItems, templates, optimizerSettings, topQueries] =
       await Promise.all([
         this.api.listLocationProfiles().catch(() => this.state.profiles),
@@ -728,7 +841,6 @@ export class MarketRadarStore {
       this.emit({ optimization: null });
     }
     this.scheduleBackgroundSync();
-    return summary;
   }
 
   private scheduleBackgroundSync(): void {

@@ -10,8 +10,8 @@ use adapters::{AktuelSourceAdapter, MarketSourceAdapter};
 use chrono::{SecondsFormat, Utc};
 use domain::history::analyze_price_history;
 use domain::models::{
-    AktuelRefreshSummary, BackupImportSummary, BasketItem, BasketItemView,
-    BasketOptimizationResult, BasketTemplateView, InteractionKind, LocationProfile,
+    AktuelRefreshSummary, BackupImportSummary, BackupSettings, BackupSnapshotMeta, BasketItem,
+    BasketItemView, BasketOptimizationResult, BasketTemplateView, InteractionKind, LocationProfile,
     LocationProfileInput, OptimizerSettings, OptimizerSettingsInput, PriceHistorySummary,
     SearchResponse, SyncConfigInput, SyncReport, SyncStatus, TopQueryItem, UpdateBasketItemInput,
 };
@@ -246,9 +246,13 @@ async fn list_basket_templates(
 #[tauri::command]
 async fn save_basket_as_template(
     name: String,
+    product_keys: Option<Vec<String>>,
     state: State<'_, AppState>,
 ) -> Result<BasketTemplateView, AppError> {
-    state.basket.save_as_template(&name).await
+    state
+        .basket
+        .save_as_template(&name, product_keys.as_deref())
+        .await
 }
 
 #[tauri::command]
@@ -260,6 +264,25 @@ async fn apply_basket_template(
     state
         .basket
         .apply_template(&template_id, product_keys.as_deref())
+        .await
+}
+
+#[tauri::command]
+async fn add_template_item(
+    template_id: String,
+    product_key: String,
+    quantity: Option<u32>,
+    note: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<BasketTemplateView, AppError> {
+    state
+        .basket
+        .add_template_item(
+            &template_id,
+            &product_key,
+            quantity.unwrap_or(1),
+            note.as_deref(),
+        )
         .await
 }
 
@@ -354,6 +377,55 @@ async fn import_local_backup_json(
     state.backup.import_json(&json_str).await
 }
 
+#[tauri::command]
+fn list_backup_snapshots(state: State<'_, AppState>) -> Result<Vec<BackupSnapshotMeta>, AppError> {
+    state.backup.list_snapshots()
+}
+
+#[tauri::command]
+async fn create_backup_snapshot(
+    kind: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<BackupSnapshotMeta, AppError> {
+    state.backup.create_snapshot(kind.as_deref()).await
+}
+
+#[tauri::command]
+async fn restore_backup_snapshot(
+    snapshot_id: String,
+    state: State<'_, AppState>,
+) -> Result<BackupImportSummary, AppError> {
+    state.backup.restore_snapshot(&snapshot_id).await
+}
+
+#[tauri::command]
+fn delete_backup_snapshot(
+    snapshot_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    state.backup.delete_snapshot(&snapshot_id)
+}
+
+#[tauri::command]
+fn get_backup_settings(state: State<'_, AppState>) -> Result<BackupSettings, AppError> {
+    state.backup.get_settings()
+}
+
+#[tauri::command]
+fn save_backup_settings(
+    auto_backup_enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<BackupSettings, AppError> {
+    state.backup.save_settings(auto_backup_enabled)
+}
+
+#[tauri::command]
+async fn maybe_run_auto_backup(
+    state: State<'_, AppState>,
+) -> Result<Option<BackupSnapshotMeta>, AppError> {
+    state.backup.maybe_run_auto_backup().await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -386,7 +458,7 @@ pub fn run() {
                 SyncService::new(Arc::clone(&repo), &app_data_dir)
                     .map_err(|err| std::io::Error::other(err.message))?,
             );
-            let backup = Arc::new(BackupService::new(Arc::clone(&repo)));
+            let backup = Arc::new(BackupService::new(Arc::clone(&repo), &app_data_dir));
 
             app.manage(AppState {
                 repo,
@@ -417,6 +489,7 @@ pub fn run() {
             list_basket_templates,
             save_basket_as_template,
             apply_basket_template,
+            add_template_item,
             remove_template_item,
             delete_basket_template,
             get_optimizer_settings,
@@ -428,7 +501,14 @@ pub fn run() {
             save_sync_config,
             trigger_sync,
             export_local_backup_json,
-            import_local_backup_json
+            import_local_backup_json,
+            list_backup_snapshots,
+            create_backup_snapshot,
+            restore_backup_snapshot,
+            delete_backup_snapshot,
+            get_backup_settings,
+            save_backup_settings,
+            maybe_run_auto_backup
         ])
         .run(tauri::generate_context!())
         .expect("Tauri uygulamasi baslatilamadi");

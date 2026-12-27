@@ -130,6 +130,27 @@ function makeApi(overrides?: Partial<MarketRadarApi>): MarketRadarApi {
       }),
     ),
     applyBasketTemplate: vi.fn(async () => 0),
+    addTemplateItem: vi.fn(
+      async (templateId: string, productKey: string): Promise<BasketTemplateView> => ({
+        id: templateId,
+        name: "Şablon",
+        sortOrder: 0,
+        createdAt: "2026-12-27T00:00:00Z",
+        updatedAt: "2026-12-27T00:00:00Z",
+        items: [
+          {
+            id: "ti-added",
+            templateId,
+            productKey,
+            title: sampleProduct.product.title,
+            brand: "Teksüt",
+            quantity: 1,
+            note: null,
+            sortOrder: 0,
+          },
+        ],
+      }),
+    ),
     removeTemplateItem: vi.fn(async () => undefined),
     deleteBasketTemplate: vi.fn(async () => undefined),
     getOptimizerSettings: vi.fn(
@@ -215,6 +236,32 @@ function makeApi(overrides?: Partial<MarketRadarApi>): MarketRadarApi {
       templates: 0,
       topQueries: 0,
     })),
+    listBackupSnapshots: vi.fn(async () => []),
+    createBackupSnapshot: vi.fn(async () => ({
+      id: "vmarket-snap-20261227-210000-manual.json",
+      createdAt: "2026-12-27T21:00:00Z",
+      kind: "manual",
+      profilesCount: 1,
+      basketItemsCount: 1,
+      templatesCount: 0,
+      sizeBytes: 512,
+    })),
+    restoreBackupSnapshot: vi.fn(async () => ({
+      profiles: 0,
+      basketItems: 0,
+      templates: 0,
+      topQueries: 0,
+    })),
+    deleteBackupSnapshot: vi.fn(async () => undefined),
+    getBackupSettings: vi.fn(async () => ({
+      autoBackupEnabled: true,
+      maxSnapshots: 10,
+    })),
+    saveBackupSettings: vi.fn(async (autoBackupEnabled: boolean) => ({
+      autoBackupEnabled,
+      maxSnapshots: 10,
+    })),
+    maybeRunAutoBackup: vi.fn(async () => null),
     ...overrides,
   };
 }
@@ -565,6 +612,65 @@ describe("MarketRadarStore", () => {
     expect(state.templates).toHaveLength(1);
     expect(state.optimizerSettings.maxStores).toBe(3);
     expect(state.topQueries).toHaveLength(1);
+    expect(api.optimizeBasket).toHaveBeenCalledTimes(1);
+  });
+
+  it("adds product directly to template via addTemplateItem and restores snapshot via restoreBackupSnapshot", async () => {
+    const updatedTpl: BasketTemplateView = {
+      id: "tpl-temizlik",
+      name: "Temizlik",
+      sortOrder: 0,
+      createdAt: "2026-12-27T00:00:00Z",
+      updatedAt: "2026-12-27T00:00:00Z",
+      items: [
+        {
+          id: "ti-1",
+          templateId: "tpl-temizlik",
+          productKey: sampleProduct.product.productKey,
+          title: sampleProduct.product.title,
+          brand: "Teksüt",
+          quantity: 1,
+          note: null,
+          sortOrder: 0,
+        },
+      ],
+    };
+    const restoredBasket: BasketItemView = {
+      item: {
+        id: "b-snap",
+        productKey: sampleProduct.product.productKey,
+        quantity: 1,
+        note: null,
+        isChecked: false,
+        sortOrder: 0,
+        createdAt: "2026-12-27T00:00:00Z",
+        updatedAt: "2026-12-27T00:00:00Z",
+      },
+      product: sampleProduct.product,
+      offers: sampleProduct.offers,
+      aktuelBadges: [],
+    };
+    const api = makeApi({
+      addTemplateItem: vi.fn(async () => updatedTpl),
+      listBasketTemplates: vi.fn(async () => [updatedTpl]),
+      restoreBackupSnapshot: vi.fn(async () => ({
+        profiles: 1,
+        basketItems: 1,
+        templates: 1,
+        topQueries: 0,
+      })),
+      listBasketItems: vi.fn(async () => [restoredBasket]),
+    });
+    const store = new MarketRadarStore(api, { debounceMs: 5 });
+
+    const resTpl = await store.addTemplateItem("tpl-temizlik", sampleProduct.product.productKey);
+    expect(resTpl?.items).toHaveLength(1);
+    expect(api.addBasketItem).not.toHaveBeenCalled();
+    expect(store.getState().templates[0].id).toBe("tpl-temizlik");
+
+    const summary = await store.restoreBackupSnapshot("vmarket-snap-20261227-210000-manual.json");
+    expect(summary.basketItems).toBe(1);
+    expect(store.getState().basketItems).toHaveLength(1);
     expect(api.optimizeBasket).toHaveBeenCalledTimes(1);
   });
 });

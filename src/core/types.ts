@@ -245,6 +245,21 @@ export interface BackupImportSummary {
   topQueries: number;
 }
 
+export interface BackupSnapshotMeta {
+  id: string;
+  createdAt: string;
+  kind: string;
+  profilesCount: number;
+  basketItemsCount: number;
+  templatesCount: number;
+  sizeBytes: number;
+}
+
+export interface BackupSettings {
+  autoBackupEnabled: boolean;
+  maxSnapshots: number;
+}
+
 export interface PriceHistoryPoint {
   id: string;
   productKey: string;

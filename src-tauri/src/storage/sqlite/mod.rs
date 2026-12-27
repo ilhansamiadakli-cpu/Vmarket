@@ -9,9 +9,9 @@ mod templates;
 mod tests;
 
 use crate::domain::models::{
-    AktuelDeal, AktuelSyncState, BackupImportSummary, BasketItem, BasketItemView,
-    BasketTemplateView, DeltaWriteSummary, InteractionKind, LocalBackupPayload, LocationProfile,
-    MarketChain, OptimizerSettings, PriceHistoryPoint, PriceObservation, Product,
+    AktuelDeal, AktuelSyncState, BackupImportMode, BackupImportSummary, BasketItem,
+    BasketItemView, BasketTemplateView, DeltaWriteSummary, InteractionKind, LocalBackupPayload,
+    LocationProfile, MarketChain, OptimizerSettings, PriceHistoryPoint, PriceObservation, Product,
     ProductWithOffers, SearchCacheEntry, Store, StoreOffer, SyncChangeSet, SyncStateRecord,
     TopQueryItem, UnitPriceBasis, UnitType,
 };
@@ -502,8 +502,12 @@ impl StorageRepository for SqliteRepository {
         self.list_basket_templates_impl().await
     }
 
-    async fn save_basket_as_template(&self, name: &str) -> Result<BasketTemplateView, AppError> {
-        self.save_basket_as_template_impl(name).await
+    async fn save_basket_as_template(
+        &self,
+        name: &str,
+        product_keys: Option<&[String]>,
+    ) -> Result<BasketTemplateView, AppError> {
+        self.save_basket_as_template_impl(name, product_keys).await
     }
 
     async fn apply_basket_template(
@@ -512,6 +516,17 @@ impl StorageRepository for SqliteRepository {
         product_keys: Option<&[String]>,
     ) -> Result<usize, AppError> {
         self.apply_basket_template_impl(template_id, product_keys)
+            .await
+    }
+
+    async fn add_template_item(
+        &self,
+        template_id: &str,
+        product_key: &str,
+        quantity: u32,
+        note: Option<&str>,
+    ) -> Result<BasketTemplateView, AppError> {
+        self.add_template_item_impl(template_id, product_key, quantity, note)
             .await
     }
 
@@ -604,8 +619,9 @@ impl StorageRepository for SqliteRepository {
     async fn import_local_backup(
         &self,
         payload: LocalBackupPayload,
+        mode: BackupImportMode,
     ) -> Result<BackupImportSummary, AppError> {
-        self.import_local_backup_impl(payload).await
+        self.import_local_backup_impl(payload, mode).await
     }
 }
 

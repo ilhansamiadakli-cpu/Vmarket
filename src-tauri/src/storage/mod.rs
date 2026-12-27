@@ -1,10 +1,10 @@
 pub mod sqlite;
 
 use crate::domain::models::{
-    AktuelDeal, AktuelSyncState, BackupImportSummary, BasketItem, BasketItemView,
-    BasketTemplateView, DeltaWriteSummary, InteractionKind, LocalBackupPayload, LocationProfile,
-    OptimizerSettings, PriceHistoryPoint, PriceObservation, Product, ProductWithOffers,
-    SearchCacheEntry, Store, SyncChangeSet, SyncStateRecord, TopQueryItem,
+    AktuelDeal, AktuelSyncState, BackupImportMode, BackupImportSummary, BasketItem,
+    BasketItemView, BasketTemplateView, DeltaWriteSummary, InteractionKind, LocalBackupPayload,
+    LocationProfile, OptimizerSettings, PriceHistoryPoint, PriceObservation, Product,
+    ProductWithOffers, SearchCacheEntry, Store, SyncChangeSet, SyncStateRecord, TopQueryItem,
 };
 use crate::error::AppError;
 use async_trait::async_trait;
@@ -96,12 +96,23 @@ pub trait StorageRepository: Send + Sync {
 
     // Market Defteri Sablonlari
     async fn list_basket_templates(&self) -> Result<Vec<BasketTemplateView>, AppError>;
-    async fn save_basket_as_template(&self, name: &str) -> Result<BasketTemplateView, AppError>;
+    async fn save_basket_as_template(
+        &self,
+        name: &str,
+        product_keys: Option<&[String]>,
+    ) -> Result<BasketTemplateView, AppError>;
     async fn apply_basket_template(
         &self,
         template_id: &str,
         product_keys: Option<&[String]>,
     ) -> Result<usize, AppError>;
+    async fn add_template_item(
+        &self,
+        template_id: &str,
+        product_key: &str,
+        quantity: u32,
+        note: Option<&str>,
+    ) -> Result<BasketTemplateView, AppError>;
     async fn remove_template_item(
         &self,
         template_id: &str,
@@ -152,5 +163,6 @@ pub trait StorageRepository: Send + Sync {
     async fn import_local_backup(
         &self,
         payload: LocalBackupPayload,
+        mode: BackupImportMode,
     ) -> Result<BackupImportSummary, AppError>;
 }

@@ -88,8 +88,12 @@ impl BasketService {
         self.repo.list_basket_templates().await
     }
 
-    pub async fn save_as_template(&self, name: &str) -> Result<BasketTemplateView, AppError> {
-        self.repo.save_basket_as_template(name).await
+    pub async fn save_as_template(
+        &self,
+        name: &str,
+        product_keys: Option<&[String]>,
+    ) -> Result<BasketTemplateView, AppError> {
+        self.repo.save_basket_as_template(name, product_keys).await
     }
 
     pub async fn apply_template(
@@ -99,6 +103,18 @@ impl BasketService {
     ) -> Result<usize, AppError> {
         self.repo
             .apply_basket_template(template_id, product_keys)
+            .await
+    }
+
+    pub async fn add_template_item(
+        &self,
+        template_id: &str,
+        product_key: &str,
+        quantity: u32,
+        note: Option<&str>,
+    ) -> Result<BasketTemplateView, AppError> {
+        self.repo
+            .add_template_item(template_id, product_key, quantity, note)
             .await
     }
 

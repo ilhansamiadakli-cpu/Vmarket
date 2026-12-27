@@ -87,6 +87,7 @@ impl SqliteRepository {
     pub(super) async fn save_basket_as_template_impl(
         &self,
         name: &str,
+        product_keys: Option<&[String]>,
     ) -> Result<BasketTemplateView, AppError> {
         let trimmed = name.trim().to_string();
         if trimmed.is_empty() {
@@ -98,37 +99,49 @@ impl SqliteRepository {
             .with_source("sqlite"));
         }
 
+        let selected_keys: Option<HashSet<String>> =
+            product_keys.map(|keys| keys.iter().cloned().collect());
+
         self.run_blocking(move |conn| {
             let tx = conn.transaction().map_err(map_db_err)?;
 
-            let source_items: Vec<(String, String, Option<String>, i64, Option<String>)> = {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT bi.product_key, p.title, p.brand, bi.quantity, bi.note
-                         FROM basket_items bi
-                         JOIN products p ON p.product_key = bi.product_key
-                         ORDER BY bi.sort_order ASC, bi.created_at ASC",
-                    )
-                    .map_err(map_db_err)?;
-                let rows = stmt
-                    .query_map([], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, Option<String>>(2)?,
-                            row.get::<_, i64>(3)?,
-                            row.get::<_, Option<String>>(4)?,
-                        ))
-                    })
-                    .map_err(map_db_err)?;
-                let mut collected = Vec::new();
-                for row in rows {
-                    collected.push(row.map_err(map_db_err)?);
-                }
-                collected
-            };
+            let source_items: Vec<(String, String, Option<String>, i64, Option<String>)> =
+                if matches!(selected_keys.as_ref(), Some(set) if set.is_empty()) {
+                    Vec::new()
+                } else {
+                    let mut stmt = tx
+                        .prepare(
+                            "SELECT bi.product_key, p.title, p.brand, bi.quantity, bi.note
+                             FROM basket_items bi
+                             JOIN products p ON p.product_key = bi.product_key
+                             ORDER BY bi.sort_order ASC, bi.created_at ASC",
+                        )
+                        .map_err(map_db_err)?;
+                    let rows = stmt
+                        .query_map([], |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                row.get::<_, String>(1)?,
+                                row.get::<_, Option<String>>(2)?,
+                                row.get::<_, i64>(3)?,
+                                row.get::<_, Option<String>>(4)?,
+                            ))
+                        })
+                        .map_err(map_db_err)?;
+                    let mut collected = Vec::new();
+                    for row in rows {
+                        let entry = row.map_err(map_db_err)?;
+                        if let Some(ref allow) = selected_keys {
+                            if !allow.contains(&entry.0) {
+                                continue;
+                            }
+                        }
+                        collected.push(entry);
+                    }
+                    collected
+                };
 
-            if source_items.is_empty() {
+            if selected_keys.is_none() && source_items.is_empty() {
                 return Err(AppError::new(
                     ErrorCode::OptPartialStock,
                     "Şablon kaydetmek için sepette en az bir ürün olmalı",
@@ -266,6 +279,138 @@ impl SqliteRepository {
             applied += 1;
         }
         Ok(applied)
+    }
+
+    pub(super) async fn add_template_item_impl(
+        &self,
+        template_id: &str,
+        product_key: &str,
+        quantity: u32,
+        note: Option<&str>,
+    ) -> Result<BasketTemplateView, AppError> {
+        let template_id = template_id.trim().to_string();
+        let product_key = product_key.trim().to_string();
+        let clamped_qty = quantity.clamp(1, 99);
+        let note = note
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        self.run_blocking(move |conn| {
+            let tx = conn.transaction().map_err(map_db_err)?;
+
+            let mut tpl: BasketTemplateView = tx
+                .query_row(
+                    "SELECT id, name, sort_order, created_at, updated_at
+                     FROM basket_templates
+                     WHERE id = ?1",
+                    params![template_id],
+                    |row| {
+                        Ok(BasketTemplateView {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            sort_order: row.get(2)?,
+                            created_at: row.get(3)?,
+                            updated_at: row.get(4)?,
+                            items: Vec::new(),
+                        })
+                    },
+                )
+                .optional()
+                .map_err(map_db_err)?
+                .ok_or_else(|| {
+                    AppError::new(ErrorCode::OptPartialStock, "Şablon bulunamadı", false)
+                        .with_source("sqlite")
+                })?;
+
+            let product_exists: Option<String> = tx
+                .query_row(
+                    "SELECT product_key FROM products WHERE product_key = ?1",
+                    params![product_key],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_db_err)?;
+
+            if product_exists.is_none() {
+                return Err(AppError::new(
+                    ErrorCode::OptPartialStock,
+                    "Seçilen ürün yerel katalogda bulunamadı",
+                    false,
+                )
+                .with_source("sqlite"));
+            }
+
+            let next_sort: i64 = tx
+                .query_row(
+                    "SELECT COALESCE(MAX(sort_order), -1) + 1
+                     FROM basket_template_items
+                     WHERE template_id = ?1",
+                    params![template_id],
+                    |row| row.get(0),
+                )
+                .map_err(map_db_err)?;
+
+            let item_id = Ulid::new().to_string();
+            tx.execute(
+                "INSERT INTO basket_template_items (
+                    id, template_id, product_key, quantity, note, sort_order
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                ON CONFLICT(template_id, product_key) DO UPDATE SET
+                    quantity = excluded.quantity,
+                    note = COALESCE(excluded.note, basket_template_items.note)",
+                params![
+                    item_id,
+                    template_id,
+                    product_key,
+                    i64::from(clamped_qty),
+                    note,
+                    next_sort
+                ],
+            )
+            .map_err(map_db_err)?;
+
+            let now = now_rfc3339();
+            tx.execute(
+                "UPDATE basket_templates SET updated_at = ?2 WHERE id = ?1",
+                params![template_id, now],
+            )
+            .map_err(map_db_err)?;
+            tpl.updated_at = now;
+
+            let mut item_stmt = tx
+                .prepare(
+                    "SELECT bti.id, bti.template_id, bti.product_key, p.title, p.brand,
+                            bti.quantity, bti.note, bti.sort_order
+                     FROM basket_template_items bti
+                     JOIN products p ON p.product_key = bti.product_key
+                     WHERE bti.template_id = ?1
+                     ORDER BY bti.sort_order ASC, bti.id ASC",
+                )
+                .map_err(map_db_err)?;
+            let item_rows = item_stmt
+                .query_map(params![template_id], |row| {
+                    Ok(BasketTemplateItemView {
+                        id: row.get(0)?,
+                        template_id: row.get(1)?,
+                        product_key: row.get(2)?,
+                        title: row.get(3)?,
+                        brand: row.get(4)?,
+                        quantity: row.get::<_, i64>(5)?.clamp(1, 99) as u32,
+                        note: row.get(6)?,
+                        sort_order: row.get(7)?,
+                    })
+                })
+                .map_err(map_db_err)?;
+            for row in item_rows {
+                tpl.items.push(row.map_err(map_db_err)?);
+            }
+            drop(item_stmt);
+
+            tx.commit().map_err(map_db_err)?;
+            Ok(tpl)
+        })
+        .await
     }
 
     pub(super) async fn remove_template_item_impl(

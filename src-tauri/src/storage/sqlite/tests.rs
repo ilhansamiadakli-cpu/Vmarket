@@ -616,8 +616,8 @@
         let now = now_rfc3339();
 
         // Bos isim veya bos sepet hata vermeli
-        assert!(repo.save_basket_as_template("   ").await.is_err());
-        assert!(repo.save_basket_as_template("Haftalik Temel").await.is_err());
+        assert!(repo.save_basket_as_template("   ", None).await.is_err());
+        assert!(repo.save_basket_as_template("Haftalik Temel", None).await.is_err());
 
         repo.upsert_products(&[
             Product {
@@ -664,7 +664,7 @@
             .expect("b2");
 
         let tpl = repo
-            .save_basket_as_template("Haftalik Temel")
+            .save_basket_as_template("Haftalik Temel", None)
             .await
             .expect("save template");
         assert_eq!(tpl.name, "Haftalik Temel");
@@ -798,7 +798,7 @@
             .await
             .expect("basket");
         src_repo
-            .save_basket_as_template("Haftalik Temel")
+            .save_basket_as_template("Haftalik Temel", None)
             .await
             .expect("template");
         src_repo
@@ -814,7 +814,8 @@
             .await
             .expect("top query");
 
-        let src_backup = BackupService::new(src_repo.clone());
+        let tmp_dir = std::env::temp_dir().join(format!("vmarket-sqlite-test-{}", ulid::Ulid::new()));
+        let src_backup = BackupService::new(src_repo.clone(), &tmp_dir);
         let json = src_backup.export_json().await.expect("export json");
 
         // Referans edilmeyen p-unref katalog urunu yedekte olmamali
@@ -822,8 +823,9 @@
         assert!(!json.contains("p-unref"));
 
         let dst_repo = Arc::new(SqliteRepository::open_in_memory().expect("dst db"));
-        let dst_backup = BackupService::new(dst_repo.clone());
+        let dst_backup = BackupService::new(dst_repo.clone(), &tmp_dir);
         let summary = dst_backup.import_json(&json).await.expect("import json");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
 
         assert_eq!(summary.profiles, 1);
         assert_eq!(summary.basket_items, 1);
@@ -942,14 +944,16 @@
             .await
             .expect("dst basket");
 
-        let json = BackupService::new(src_repo)
+        let tmp_dir = std::env::temp_dir().join(format!("vmarket-sqlite-test-{}", ulid::Ulid::new()));
+        let json = BackupService::new(src_repo, &tmp_dir)
             .export_json()
             .await
             .expect("export");
-        BackupService::new(dst_repo.clone())
+        BackupService::new(dst_repo.clone(), &tmp_dir)
             .import_json(&json)
             .await
             .expect("merge import");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
 
         // Hedefin aktif profili loc-of olarak kalmali, loc-andirin is_active=false olarak eklenmeli
         let profiles = dst_repo.list_location_profiles().await.expect("profiles");
@@ -987,7 +991,8 @@
         .await
         .expect("profile");
 
-        let service = BackupService::new(repo.clone());
+        let tmp_dir = std::env::temp_dir().join(format!("vmarket-sqlite-test-{}", ulid::Ulid::new()));
+        let service = BackupService::new(repo.clone(), &tmp_dir);
 
         // Bozuk JSON
         let bad_json = service.import_json("{ bozuk json").await;
@@ -1005,4 +1010,96 @@
         let profiles = repo.list_location_profiles().await.expect("profiles");
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0].id, "loc-stay");
+    }
+
+    #[tokio::test]
+    async fn save_template_with_selected_keys_and_add_template_item_without_touching_basket() {
+        let repo = SqliteRepository::open_in_memory().expect("db");
+        let now = now_rfc3339();
+
+        repo.upsert_products(&[
+            Product {
+                product_key: "p-1".to_string(),
+                barcode: None,
+                title: "Sutas Sut 1 L".to_string(),
+                brand: Some("Sutas".to_string()),
+                canonical_name: "sutas sut 1 l".to_string(),
+                canonical_category: Some("Sut".to_string()),
+                unit_type: UnitType::Milliliter,
+                net_quantity: Some(1000.0),
+                pack_count: 1,
+                image_url: None,
+                source_adapter: "marketfiyati".to_string(),
+                first_seen_at: now.clone(),
+                updated_at: now.clone(),
+            },
+            Product {
+                product_key: "p-2".to_string(),
+                barcode: None,
+                title: "Teksut Kasar 700 g".to_string(),
+                brand: Some("Teksut".to_string()),
+                canonical_name: "teksut kasar 700 g".to_string(),
+                canonical_category: Some("Peynir".to_string()),
+                unit_type: UnitType::Gram,
+                net_quantity: Some(700.0),
+                pack_count: 1,
+                image_url: None,
+                source_adapter: "marketfiyati".to_string(),
+                first_seen_at: now.clone(),
+                updated_at: now.clone(),
+            },
+            Product {
+                product_key: "p-3".to_string(),
+                barcode: None,
+                title: "Domestos 750 ml".to_string(),
+                brand: Some("Domestos".to_string()),
+                canonical_name: "domestos 750 ml".to_string(),
+                canonical_category: Some("Temizlik".to_string()),
+                unit_type: UnitType::Milliliter,
+                net_quantity: Some(750.0),
+                pack_count: 1,
+                image_url: None,
+                source_adapter: "marketfiyati".to_string(),
+                first_seen_at: now.clone(),
+                updated_at: now,
+            },
+        ])
+        .await
+        .expect("products");
+
+        // Sepete p-1 ve p-2 ekle; sadece p-2 ile sablon kaydet
+        repo.add_basket_item("p-1", 1, None).await.expect("b1");
+        repo.add_basket_item("p-2", 2, Some("Taze"))
+            .await
+            .expect("b2");
+
+        let only_p2 = vec!["p-2".to_string()];
+        let selected_tpl = repo
+            .save_basket_as_template("Kahvaltilik", Some(&only_p2))
+            .await
+            .expect("save selected");
+        assert_eq!(selected_tpl.items.len(), 1);
+        assert_eq!(selected_tpl.items[0].product_key, "p-2");
+        assert_eq!(selected_tpl.items[0].quantity, 2);
+
+        // Bos sablon olustur ve p-3'u sepete dokunmadan dogrudan sablona ekle
+        let empty_keys: Vec<String> = Vec::new();
+        let empty_tpl = repo
+            .save_basket_as_template("Temizlik", Some(&empty_keys))
+            .await
+            .expect("empty template");
+        assert!(empty_tpl.items.is_empty());
+
+        let updated_tpl = repo
+            .add_template_item(&empty_tpl.id, "p-3", 1, Some("Mutfak"))
+            .await
+            .expect("add_template_item");
+        assert_eq!(updated_tpl.items.len(), 1);
+        assert_eq!(updated_tpl.items[0].product_key, "p-3");
+        assert_eq!(updated_tpl.items[0].note.as_deref(), Some("Mutfak"));
+
+        // Sepet kirlenmemis olmali (hala sadece p-1 ve p-2)
+        let basket = repo.list_basket_items(None).await.expect("basket");
+        assert_eq!(basket.len(), 2);
+        assert!(!basket.iter().any(|b| b.product.product_key == "p-3"));
     }

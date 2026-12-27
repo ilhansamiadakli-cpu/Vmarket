@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
-import type { BasketTemplateView } from "../../core";
+import type { BasketItemView, BasketTemplateView } from "../../core";
 import { IconClose, IconPlus } from "./Icons";
 
 interface BasketTemplatesBarProps {
   templates: BasketTemplateView[];
-  hasBasketItems: boolean;
-  onSaveTemplate: (name: string) => Promise<BasketTemplateView | null>;
+  basketItems: BasketItemView[];
+  onSaveTemplate: (
+    name: string,
+    productKeys?: string[],
+  ) => Promise<BasketTemplateView | null>;
   onApplyTemplate: (templateId: string, productKeys?: string[]) => Promise<number>;
   onRemoveTemplateItem: (templateId: string, productKey: string) => Promise<void>;
   onDeleteTemplate: (templateId: string) => Promise<void>;
@@ -13,7 +16,7 @@ interface BasketTemplatesBarProps {
 
 export function BasketTemplatesBar({
   templates,
-  hasBasketItems,
+  basketItems,
   onSaveTemplate,
   onApplyTemplate,
   onRemoveTemplateItem,
@@ -22,6 +25,7 @@ export function BasketTemplatesBar({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showSaveForm, setShowSaveForm] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [saving, setSaving] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -55,9 +59,22 @@ export function BasketTemplatesBar({
     return () => window.clearTimeout(timer);
   }, [feedback]);
 
-  if (templates.length === 0 && !hasBasketItems) {
-    return null;
-  }
+  const openSaveForm = () => {
+    setSelectedKeys(new Set(basketItems.map((entry) => entry.product.productKey)));
+    setShowSaveForm(true);
+  };
+
+  const toggleProductKey = (key: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) {
+        next.delete(key);
+      } else {
+        next.add(key);
+      }
+      return next;
+    });
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -66,7 +83,8 @@ export function BasketTemplatesBar({
       return;
     }
     setSaving(true);
-    const saved = await onSaveTemplate(trimmed);
+    const keys = basketItems.length > 0 ? Array.from(selectedKeys) : [];
+    const saved = await onSaveTemplate(trimmed, keys);
     setSaving(false);
     if (saved) {
       setNameDraft("");
@@ -117,47 +135,104 @@ export function BasketTemplatesBar({
               {feedback}
             </span>
           )}
-          {hasBasketItems && !showSaveForm && (
+          {!showSaveForm && (
             <button
               type="button"
               className="btn-secondary btn-compact"
-              onClick={() => setShowSaveForm(true)}
+              onClick={openSaveForm}
             >
               <IconPlus size={12} />
-              <span>Şablon kaydet</span>
+              <span>Yeni Şablon</span>
             </button>
           )}
         </div>
       </div>
 
       {showSaveForm && (
-        <form className="template-save-form" onSubmit={(e) => void handleSave(e)}>
-          <input
-            type="text"
-            className="text-input"
-            placeholder="Şablon adı (ör. Haftalık Temel)"
-            maxLength={48}
-            value={nameDraft}
-            onChange={(e) => setNameDraft(e.target.value)}
-            autoFocus
-          />
-          <button
-            type="submit"
-            className="btn-primary btn-compact"
-            disabled={saving || nameDraft.trim().length === 0}
-          >
-            {saving ? "Kaydediliyor..." : "Kaydet"}
-          </button>
-          <button
-            type="button"
-            className="btn-secondary btn-compact"
-            onClick={() => {
-              setShowSaveForm(false);
-              setNameDraft("");
-            }}
-          >
-            İptal
-          </button>
+        <form className="template-save-box" onSubmit={(e) => void handleSave(e)}>
+          <div className="template-save-form">
+            <input
+              type="text"
+              className="text-input"
+              placeholder="Şablon adı (ör. Haftalık Temel)"
+              maxLength={48}
+              value={nameDraft}
+              onChange={(e) => setNameDraft(e.target.value)}
+              autoFocus
+            />
+            <button
+              type="submit"
+              className="btn-primary btn-compact"
+              disabled={saving || nameDraft.trim().length === 0}
+            >
+              {saving ? "Kaydediliyor..." : "Kaydet"}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-compact"
+              onClick={() => {
+                setShowSaveForm(false);
+                setNameDraft("");
+              }}
+            >
+              İptal
+            </button>
+          </div>
+
+          {basketItems.length > 0 ? (
+            <div className="template-pick-wrap">
+              <div className="template-pick-head">
+                <span className="offer-count">
+                  Dahil edilecek ürünler ({selectedKeys.size}/{basketItems.length})
+                </span>
+                <div className="template-pick-links">
+                  <button
+                    type="button"
+                    className="link-inline-btn"
+                    onClick={() =>
+                      setSelectedKeys(
+                        new Set(basketItems.map((entry) => entry.product.productKey)),
+                      )
+                    }
+                  >
+                    Tümünü seç
+                  </button>
+                  <button
+                    type="button"
+                    className="link-inline-btn"
+                    onClick={() => setSelectedKeys(new Set())}
+                  >
+                    Temizle
+                  </button>
+                </div>
+              </div>
+              <ul className="template-pick-list">
+                {basketItems.map((entry) => {
+                  const key = entry.product.productKey;
+                  const checked = selectedKeys.has(key);
+                  return (
+                    <li key={entry.item.id}>
+                      <label className="template-pick-item">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleProductKey(key)}
+                        />
+                        <span className="template-pick-title">
+                          {entry.item.quantity > 1 ? `${entry.item.quantity}× ` : ""}
+                          {entry.product.title}
+                        </span>
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : (
+            <p className="offer-count">
+              Boş şablon oluşturulacak; arama sonuçlarından doğrudan ürün ekleyebilirsiniz.
+            </p>
+          )}
         </form>
       )}
 
@@ -236,7 +311,9 @@ export function BasketTemplatesBar({
           </div>
 
           {selectedTemplate.items.length === 0 ? (
-            <p className="offer-count">Bu şablonda ürün kalmadı.</p>
+            <p className="offer-count">
+              Bu şablonda henüz ürün yok. Arama ekranından ürün detayındaki &ldquo;Şablona ekle&rdquo; menüsüyle ekleyebilirsiniz.
+            </p>
           ) : (
             <ul className="template-item-list">
               {selectedTemplate.items.map((item) => (

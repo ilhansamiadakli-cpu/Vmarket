@@ -280,6 +280,12 @@ pub struct LocalBackupPayload {
     pub top_queries: Vec<TopQueryItem>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupImportMode {
+    Merge,
+    ReplaceBasketAndTemplates,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupImportSummary {
@@ -287,6 +293,34 @@ pub struct BackupImportSummary {
     pub basket_items: usize,
     pub templates: usize,
     pub top_queries: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSnapshotMeta {
+    pub id: String,
+    pub created_at: String,
+    pub kind: String,
+    pub profiles_count: usize,
+    pub basket_items_count: usize,
+    pub templates_count: usize,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSettings {
+    pub auto_backup_enabled: bool,
+    pub max_snapshots: usize,
+}
+
+impl Default for BackupSettings {
+    fn default() -> Self {
+        Self {
+            auto_backup_enabled: true,
+            max_snapshots: 10,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

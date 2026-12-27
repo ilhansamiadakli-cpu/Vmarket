@@ -3,8 +3,8 @@ use super::{
     SqliteRepository,
 };
 use crate::domain::models::{
-    BackupImportSummary, BasketTemplateItemView, BasketTemplateView, LocalBackupPayload,
-    OptimizerSettings, TopQueryItem,
+    BackupImportMode, BackupImportSummary, BasketTemplateItemView, BasketTemplateView,
+    LocalBackupPayload, OptimizerSettings, TopQueryItem,
 };
 use crate::error::{AppError, ErrorCode};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
@@ -201,6 +201,7 @@ impl SqliteRepository {
     pub(super) async fn import_local_backup_impl(
         &self,
         payload: LocalBackupPayload,
+        mode: BackupImportMode,
     ) -> Result<BackupImportSummary, AppError> {
         if payload.app != LOCAL_BACKUP_APP_NAME {
             return Err(AppError::new(
@@ -314,7 +315,16 @@ impl SqliteRepository {
                 imported_profiles += 1;
             }
 
-            // 3. Aktif Market Defteri kalemleri
+            // 3. Aktif Market Defteri ve sablonlar
+            // ReplaceBasketAndTemplates modunda mevcut sepet ve sablonlar temizlenir;
+            // products, price_history, location_profiles ve top_queries korunur.
+            if mode == BackupImportMode::ReplaceBasketAndTemplates {
+                tx.execute("DELETE FROM basket_items", [])
+                    .map_err(map_db_err)?;
+                tx.execute("DELETE FROM basket_templates", [])
+                    .map_err(map_db_err)?;
+            }
+
             let mut imported_basket_items = 0usize;
             for item in &payload.basket_items {
                 tx.execute(

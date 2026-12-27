@@ -1,21 +1,32 @@
+import { useEffect, useRef, useState } from "react";
 import { CHAIN_LABELS, formatPriceTry, formatUnitPrice } from "../../core";
 import type {
   BasketItemView,
+  BasketTemplateView,
   PriceHistoryPoint,
   PriceHistorySummary,
   ProductWithOffers,
   UpdateBasketItemInput,
 } from "../../core";
-import { IconChevronLeft, IconMinus, IconPlus } from "./Icons";
+import { IconCheck, IconChevronLeft, IconMinus, IconPlus } from "./Icons";
 
 interface ProductDetailPanelProps {
   item: ProductWithOffers | null;
   history: PriceHistorySummary | null;
   historyLoading: boolean;
   basketEntry: BasketItemView | null;
+  templates: BasketTemplateView[];
   onAddToBasket: (productKey: string) => void;
   onUpdateBasketItem: (input: UpdateBasketItemInput) => void;
   onRemoveBasketItem: (itemId: string) => void;
+  onAddToTemplate: (
+    templateId: string,
+    productKey: string,
+  ) => Promise<BasketTemplateView | null>;
+  onCreateTemplateWithProduct: (
+    name: string,
+    productKey: string,
+  ) => Promise<BasketTemplateView | null>;
   onBackMobile?: () => void;
 }
 
@@ -70,11 +81,55 @@ export function ProductDetailPanel({
   history,
   historyLoading,
   basketEntry,
+  templates,
   onAddToBasket,
   onUpdateBasketItem,
   onRemoveBasketItem,
+  onAddToTemplate,
+  onCreateTemplateWithProduct,
   onBackMobile,
 }: ProductDetailPanelProps) {
+  const [tplMenuOpen, setTplMenuOpen] = useState(false);
+  const [newTplName, setNewTplName] = useState("");
+  const [tplBusy, setTplBusy] = useState(false);
+  const [tplNotice, setTplNotice] = useState<string | null>(null);
+  const tplMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setTplMenuOpen(false);
+    setNewTplName("");
+  }, [item?.product.productKey]);
+
+  useEffect(() => {
+    if (!tplMenuOpen) {
+      return;
+    }
+    const handlePointerDown = (e: PointerEvent) => {
+      if (tplMenuRef.current && !tplMenuRef.current.contains(e.target as Node)) {
+        setTplMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setTplMenuOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [tplMenuOpen]);
+
+  useEffect(() => {
+    if (!tplNotice) {
+      return;
+    }
+    const timer = window.setTimeout(() => setTplNotice(null), 2200);
+    return () => window.clearTimeout(timer);
+  }, [tplNotice]);
+
   if (!item) {
     return (
       <section className="detail-empty" aria-label="Ürün detayı">
@@ -176,6 +231,105 @@ export function ProductDetailPanel({
                 <IconPlus size={14} />
                 <span>Listeye Ekle</span>
               </button>
+            )}
+
+            <div className="template-add-control" ref={tplMenuRef}>
+              <button
+                type="button"
+                className="btn-secondary btn-compact"
+                aria-expanded={tplMenuOpen}
+                onClick={() => setTplMenuOpen((prev) => !prev)}
+              >
+                <span>Şablona ekle ▾</span>
+              </button>
+
+              {tplMenuOpen && (
+                <div className="template-add-menu" role="menu" aria-label="Şablona ekle">
+                  {templates.length > 0 ? (
+                    <div className="template-add-list">
+                      {templates.map((tpl) => {
+                        const alreadyIn = tpl.items.some(
+                          (ti) => ti.productKey === product.productKey,
+                        );
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            role="menuitem"
+                            className="template-add-option"
+                            disabled={tplBusy}
+                            onClick={async () => {
+                              setTplBusy(true);
+                              const updated = await onAddToTemplate(
+                                tpl.id,
+                                product.productKey,
+                              );
+                              setTplBusy(false);
+                              if (updated) {
+                                setTplMenuOpen(false);
+                                setTplNotice(`"${tpl.name}" şablonuna eklendi`);
+                              }
+                            }}
+                          >
+                            <span className="template-add-option-name">{tpl.name}</span>
+                            {alreadyIn && (
+                              <span className="template-add-check" aria-label="Şablonda var">
+                                <IconCheck size={13} />
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="template-add-empty">Henüz şablon yok.</p>
+                  )}
+
+                  <form
+                    className="template-add-create"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const trimmed = newTplName.trim();
+                      if (!trimmed || tplBusy) {
+                        return;
+                      }
+                      setTplBusy(true);
+                      const created = await onCreateTemplateWithProduct(
+                        trimmed,
+                        product.productKey,
+                      );
+                      setTplBusy(false);
+                      if (created) {
+                        setNewTplName("");
+                        setTplMenuOpen(false);
+                        setTplNotice(`"${created.name}" oluşturuldu ve eklendi`);
+                      }
+                    }}
+                  >
+                    <input
+                      type="text"
+                      className="text-input"
+                      placeholder="+ Yeni şablon oluştur ve ekle"
+                      maxLength={48}
+                      value={newTplName}
+                      onChange={(e) => setNewTplName(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="btn-primary btn-compact"
+                      disabled={tplBusy || newTplName.trim().length === 0}
+                    >
+                      Ekle
+                    </button>
+                  </form>
+                </div>
+              )}
+            </div>
+
+            {tplNotice && (
+              <span className="templates-feedback" role="status" aria-live="polite">
+                {tplNotice}
+              </span>
             )}
           </div>
         </div>

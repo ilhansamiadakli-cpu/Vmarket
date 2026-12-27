@@ -272,8 +272,14 @@ export function App() {
             isSyncing={state.isSyncing}
             notice={state.syncNotice}
             disabled={state.isWebPreview}
+            backupSnapshots={state.backupSnapshots}
+            backupSettings={state.backupSettings}
             onSave={(input) => store.saveSyncConfig(input)}
             onSyncNow={() => store.triggerSync(false)}
+            onCreateSnapshot={() => store.createBackupSnapshot()}
+            onRestoreSnapshot={(snapshotId) => store.restoreBackupSnapshot(snapshotId)}
+            onDeleteSnapshot={(snapshotId) => store.deleteBackupSnapshot(snapshotId)}
+            onToggleAutoBackup={(enabled) => store.setAutoBackupEnabled(enabled)}
             onExportBackup={() => store.exportBackupJson()}
             onImportBackup={(jsonStr) => store.importBackupJson(jsonStr)}
           />
@@ -395,9 +401,20 @@ export function App() {
               history={state.selectedHistory}
               historyLoading={state.historyLoading}
               basketEntry={selectedBasketEntry}
+              templates={state.templates}
               onAddToBasket={(key) => void store.addToBasket(key, 1)}
               onUpdateBasketItem={(input) => void store.updateBasketItem(input)}
               onRemoveBasketItem={(id) => void store.removeBasketItem(id)}
+              onAddToTemplate={(templateId, productKey) =>
+                store.addTemplateItem(templateId, productKey)
+              }
+              onCreateTemplateWithProduct={async (name, productKey) => {
+                const created = await store.saveBasketAsTemplate(name, []);
+                if (!created) {
+                  return null;
+                }
+                return store.addTemplateItem(created.id, productKey);
+              }}
               onBackMobile={() => setMobileDetailOpen(false)}
             />
           </section>
@@ -429,8 +446,10 @@ export function App() {
             <div className="left-content">
               <BasketTemplatesBar
                 templates={state.templates}
-                hasBasketItems={state.basketItems.length > 0}
-                onSaveTemplate={(name) => store.saveBasketAsTemplate(name)}
+                basketItems={state.basketItems}
+                onSaveTemplate={(name, productKeys) =>
+                  store.saveBasketAsTemplate(name, productKeys)
+                }
                 onApplyTemplate={(templateId, productKeys) =>
                   store.applyBasketTemplate(templateId, productKeys)
                 }

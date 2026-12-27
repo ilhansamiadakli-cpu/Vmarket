@@ -44,6 +44,8 @@ export type {
   AktuelBadge,
   AktuelRefreshSummary,
   BackupImportSummary,
+  BackupSettings,
+  BackupSnapshotMeta,
   BasketItem,
   BasketItemView,
   BasketOptimizationResult,

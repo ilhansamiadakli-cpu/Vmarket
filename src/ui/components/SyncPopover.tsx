@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { isAppError } from "../../core";
-import type { BackupImportSummary, SyncConfigInput, SyncStatus } from "../../core";
+import type {
+  BackupImportSummary,
+  BackupSettings,
+  BackupSnapshotMeta,
+  SyncConfigInput,
+  SyncStatus,
+} from "../../core";
 import { IconClose, IconCloud, IconRefresh, IconTrash } from "./Icons";
 
 interface SyncPopoverProps {
@@ -8,8 +14,14 @@ interface SyncPopoverProps {
   isSyncing: boolean;
   notice: string | null;
   disabled?: boolean;
+  backupSnapshots: BackupSnapshotMeta[];
+  backupSettings: BackupSettings;
   onSave: (input: SyncConfigInput) => Promise<SyncStatus | null>;
   onSyncNow: () => Promise<void>;
+  onCreateSnapshot: () => Promise<BackupSnapshotMeta>;
+  onRestoreSnapshot: (snapshotId: string) => Promise<BackupImportSummary>;
+  onDeleteSnapshot: (snapshotId: string) => Promise<void>;
+  onToggleAutoBackup: (enabled: boolean) => Promise<BackupSettings>;
   onExportBackup: () => Promise<string>;
   onImportBackup: (jsonStr: string) => Promise<BackupImportSummary>;
 }
@@ -56,8 +68,14 @@ export function SyncPopover({
   isSyncing,
   notice,
   disabled = false,
+  backupSnapshots,
+  backupSettings,
   onSave,
   onSyncNow,
+  onCreateSnapshot,
+  onRestoreSnapshot,
+  onDeleteSnapshot,
+  onToggleAutoBackup,
   onExportBackup,
   onImportBackup,
 }: SyncPopoverProps) {
@@ -69,8 +87,19 @@ export function SyncPopover({
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
+  const [confirmRestoreId, setConfirmRestoreId] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!confirmRestoreId) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setConfirmRestoreId(null);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmRestoreId]);
 
   useEffect(() => {
     if (!open) {
@@ -131,6 +160,59 @@ export function SyncPopover({
     setDatabaseUrl("");
     setAuthToken("");
     setSaving(false);
+  };
+
+  const handleCreateSnapshot = async () => {
+    setBackupBusy(true);
+    setBackupNotice(null);
+    setBackupError(null);
+    try {
+      await onCreateSnapshot();
+      setBackupNotice("Yedek kaydedildi.");
+    } catch (err) {
+      setBackupError(extractErrorMessage(err));
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleRestoreSnapshot = async (snapshotId: string) => {
+    setConfirmRestoreId(null);
+    setBackupBusy(true);
+    setBackupNotice(null);
+    setBackupError(null);
+    try {
+      const summary = await onRestoreSnapshot(snapshotId);
+      setBackupNotice(
+        `${summary.profiles} konum, ${summary.basketItems} ürün, ${summary.templates} şablon geri yüklendi`,
+      );
+    } catch (err) {
+      setBackupError(extractErrorMessage(err));
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleDeleteSnapshot = async (snapshotId: string) => {
+    setBackupBusy(true);
+    setBackupNotice(null);
+    setBackupError(null);
+    try {
+      await onDeleteSnapshot(snapshotId);
+    } catch (err) {
+      setBackupError(extractErrorMessage(err));
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleToggleAutoBackup = async (enabled: boolean) => {
+    setBackupError(null);
+    try {
+      await onToggleAutoBackup(enabled);
+    } catch (err) {
+      setBackupError(extractErrorMessage(err));
+    }
   };
 
   const handleExportBackup = async () => {
@@ -309,38 +391,124 @@ export function SyncPopover({
           </form>
 
           <div className="backup-section">
-            <h3 className="backup-section-title">Yerel Yedek (JSON)</h3>
-            <div className="backup-actions">
+            <h3 className="backup-section-title">Yerel Yedekler</h3>
+            <div className="backup-top-row">
               <button
                 type="button"
-                className="btn-secondary btn-compact"
+                className="btn-primary btn-compact"
                 disabled={backupBusy}
-                onClick={() => void handleExportBackup()}
+                onClick={() => void handleCreateSnapshot()}
               >
-                Yedeği indir (.json)
+                Şimdi Yedekle
               </button>
-              <button
-                type="button"
-                className="btn-secondary btn-compact"
-                disabled={backupBusy}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                Yedekten geri yükle
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".json,application/json"
-                className="sr-only"
-                onChange={(e) => void handleImportFile(e)}
-              />
+              <label className="backup-auto-toggle">
+                <input
+                  type="checkbox"
+                  checked={backupSettings.autoBackupEnabled}
+                  disabled={backupBusy}
+                  onChange={(e) => void handleToggleAutoBackup(e.target.checked)}
+                />
+                <span>Otomatik yedek (günlük)</span>
+              </label>
             </div>
+
             {backupNotice && (
               <p className="backup-notice" role="status" aria-live="polite">
                 {backupNotice}
               </p>
             )}
             {backupError && <p className="form-error">{backupError}</p>}
+
+            {backupSnapshots.length === 0 ? (
+              <p className="offer-count">
+                Henüz kayıtlı yedek yok. İlk yedeğinizi alabilirsiniz.
+              </p>
+            ) : (
+              <ul className="backup-snapshot-list">
+                {backupSnapshots.map((snap) => (
+                  <li key={snap.id} className="backup-snapshot-row">
+                    <div className="backup-snapshot-meta">
+                      <div className="backup-snapshot-head">
+                        <span className="backup-snapshot-time">
+                          {formatSyncTime(snap.createdAt) ?? snap.createdAt}
+                        </span>
+                        <span
+                          className={`backup-kind-tag ${
+                            snap.kind === "auto" ? "is-auto" : "is-manual"
+                          }`}
+                        >
+                          {snap.kind === "auto" ? "Oto" : "Elle"}
+                        </span>
+                      </div>
+                      <span className="offer-count">
+                        {snap.basketItemsCount} ürün · {snap.templatesCount} şablon
+                      </span>
+                    </div>
+                    <div className="backup-snapshot-actions">
+                      {confirmRestoreId === snap.id ? (
+                        <button
+                          type="button"
+                          className="btn-danger btn-compact"
+                          disabled={backupBusy}
+                          onClick={() => void handleRestoreSnapshot(snap.id)}
+                        >
+                          Onayla?
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn-secondary btn-compact"
+                          disabled={backupBusy}
+                          onClick={() => setConfirmRestoreId(snap.id)}
+                        >
+                          Geri Yükle
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-button danger backup-snapshot-del"
+                        aria-label="Yedeği sil"
+                        disabled={backupBusy}
+                        onClick={() => void handleDeleteSnapshot(snap.id)}
+                      >
+                        <IconTrash size={13} />
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <details className="backup-transfer-details">
+              <summary className="backup-transfer-summary">
+                Başka cihaza taşı (.json)
+              </summary>
+              <div className="backup-actions">
+                <button
+                  type="button"
+                  className="btn-secondary btn-compact"
+                  disabled={backupBusy}
+                  onClick={() => void handleExportBackup()}
+                >
+                  Yedeği indir (.json)
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-compact"
+                  disabled={backupBusy}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  Dosyadan geri yükle
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="sr-only"
+                  onChange={(e) => void handleImportFile(e)}
+                />
+              </div>
+            </details>
           </div>
         </div>
         </>

@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AktuelRefreshSummary,
   BackupImportSummary,
+  BackupSettings,
+  BackupSnapshotMeta,
   BasketItem,
   BasketItemView,
   BasketOptimizationResult,
@@ -48,8 +50,17 @@ export interface MarketRadarApi {
   removeBasketItem: (itemId: string) => Promise<void>;
   clearCheckedBasketItems: () => Promise<number>;
   listBasketTemplates: () => Promise<BasketTemplateView[]>;
-  saveBasketAsTemplate: (name: string) => Promise<BasketTemplateView>;
+  saveBasketAsTemplate: (
+    name: string,
+    productKeys?: string[],
+  ) => Promise<BasketTemplateView>;
   applyBasketTemplate: (templateId: string, productKeys?: string[]) => Promise<number>;
+  addTemplateItem: (
+    templateId: string,
+    productKey: string,
+    quantity?: number,
+    note?: string | null,
+  ) => Promise<BasketTemplateView>;
   removeTemplateItem: (templateId: string, productKey: string) => Promise<void>;
   deleteBasketTemplate: (templateId: string) => Promise<void>;
   getOptimizerSettings: () => Promise<OptimizerSettings>;
@@ -65,6 +76,13 @@ export interface MarketRadarApi {
   triggerSync: () => Promise<SyncReport>;
   exportLocalBackupJson: () => Promise<string>;
   importLocalBackupJson: (jsonStr: string) => Promise<BackupImportSummary>;
+  listBackupSnapshots: () => Promise<BackupSnapshotMeta[]>;
+  createBackupSnapshot: (kind?: string) => Promise<BackupSnapshotMeta>;
+  restoreBackupSnapshot: (snapshotId: string) => Promise<BackupImportSummary>;
+  deleteBackupSnapshot: (snapshotId: string) => Promise<void>;
+  getBackupSettings: () => Promise<BackupSettings>;
+  saveBackupSettings: (autoBackupEnabled: boolean) => Promise<BackupSettings>;
+  maybeRunAutoBackup: () => Promise<BackupSnapshotMeta | null>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -102,12 +120,22 @@ export const tauriApi: MarketRadarApi = {
     invoke<void>("remove_basket_item", { itemId }),
   clearCheckedBasketItems: () => invoke<number>("clear_checked_basket_items"),
   listBasketTemplates: () => invoke<BasketTemplateView[]>("list_basket_templates"),
-  saveBasketAsTemplate: (name) =>
-    invoke<BasketTemplateView>("save_basket_as_template", { name }),
+  saveBasketAsTemplate: (name, productKeys) =>
+    invoke<BasketTemplateView>("save_basket_as_template", {
+      name,
+      productKeys: productKeys ?? null,
+    }),
   applyBasketTemplate: (templateId, productKeys) =>
     invoke<number>("apply_basket_template", {
       templateId,
       productKeys: productKeys ?? null,
+    }),
+  addTemplateItem: (templateId, productKey, quantity = 1, note = null) =>
+    invoke<BasketTemplateView>("add_template_item", {
+      templateId,
+      productKey,
+      quantity,
+      note,
     }),
   removeTemplateItem: (templateId, productKey) =>
     invoke<void>("remove_template_item", { templateId, productKey }),
@@ -130,6 +158,18 @@ export const tauriApi: MarketRadarApi = {
   exportLocalBackupJson: () => invoke<string>("export_local_backup_json"),
   importLocalBackupJson: (jsonStr) =>
     invoke<BackupImportSummary>("import_local_backup_json", { jsonStr }),
+  listBackupSnapshots: () => invoke<BackupSnapshotMeta[]>("list_backup_snapshots"),
+  createBackupSnapshot: (kind) =>
+    invoke<BackupSnapshotMeta>("create_backup_snapshot", { kind: kind ?? null }),
+  restoreBackupSnapshot: (snapshotId) =>
+    invoke<BackupImportSummary>("restore_backup_snapshot", { snapshotId }),
+  deleteBackupSnapshot: (snapshotId) =>
+    invoke<void>("delete_backup_snapshot", { snapshotId }),
+  getBackupSettings: () => invoke<BackupSettings>("get_backup_settings"),
+  saveBackupSettings: (autoBackupEnabled) =>
+    invoke<BackupSettings>("save_backup_settings", { autoBackupEnabled }),
+  maybeRunAutoBackup: () =>
+    invoke<BackupSnapshotMeta | null>("maybe_run_auto_backup"),
 };
 
 export interface RequestController {
