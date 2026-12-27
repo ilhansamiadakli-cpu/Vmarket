@@ -1,0 +1,111 @@
+# Vmarket — Canlı Mimari Haritası
+
+Bu belge, Vmarket'in güncel katman sınırlarını, ana veri akışlarını, modüler SQLite yapısını, donmuş migration politikasını ve F-Droid uyumluluk kısıtlarını özetler.
+
+---
+
+## 1. Katman Ayrımı ve Sınır Kuralları
+
+```mermaid
+flowchart TB
+    subgraph Frontend ["Frontend (WebView)"]
+        UI["src/ui/ (Saf Sunum + tokens.css)"]
+        Core["src/core/ (Headless Store, IPC, Sıralama)"]
+    end
+
+    UI <--> Core
+    Core <--> IPC["Tauri v2 IPC (Result<T, AppError>)"]
+
+    subgraph RustCore ["src-tauri/src/ (Paylaşımlı lib.rs Çekirdeği)"]
+        Services["services/ (Search, Basket, Aktuel, Sync)"]
+        Domain["domain/ (normalizer, optimizer, history, models)"]
+        Adapters["adapters/ (MarketSourceAdapter, AktuelSourceAdapter)"]
+        Storage["storage/ (StorageRepository Trait)"]
+        SQLite["storage/sqlite/ (rusqlite bundled, WAL + FTS5)"]
+    end
+
+    IPC --> Services
+    Services --> Domain
+    Services --> Adapters
+    Services --> Storage
+    Storage --> SQLite
+    Adapters -. "HTTPS (3 sn bağlantı / 6 sn timeout)" .-> MarketAPIs["marketfiyati.org.tr & BİM Aktüel"]
+    Services -. "Opsiyonel HTTPS /v2/pipeline" .-> Turso["Turso (libSQL)"]
+```
+
+### Değişmez Sınır Kuralları
+- **`src/core/`:** Yalnızca Tauri `invoke` çağrıları, TypeScript tipleri, debounce + iptal yönetimli `MarketRadarStore`, birim fiyat sıralaması ve hata çevirilerini barındırır. **CSS veya UI bileşeni içeremez.**
+- **`src/ui/`:** Yalnızca `src/core/` verisini ve aksiyonlarını tüketen değiştirilebilir sunum bileşenleri ile `tokens.css` (Koyu/Açık tema) dosyasını barındırır. **Sepet optimizasyonu, birim fiyat hesabı, `Muadil` seçimi veya fiyat geçmişi matematiği içermez.**
+- **`src-tauri/src/domain/`:** Ağ ve veritabanından tamamen izole, saf ve deterministik iş mantığı (`normalizer.rs`, `optimizer.rs`, `history.rs`, `models.rs`).
+- **`src-tauri/src/adapters/`:** Her market/aktüel kaynağı `MarketSourceAdapter` veya `AktuelSourceAdapter` trait'ini uygular; tek kaynağın çökmesi veya yavaşlaması diğer kaynakları iptal etmez (kısmi başarı). Tüm dış HTTP istekleri `connect_timeout = 3 sn`, `timeout = 6 sn` ve `CancellationToken` ile korunur; JSON/HTML parse işlemlerinde `unwrap()` / `expect()` / `panic!()` kullanılmaz.
+- **`src-tauri/src/storage/`:** Tüm veri erişimi `StorageRepository` trait'i arkasındadır; iş mantığı doğrudan `rusqlite` sürücüsüne bağımlı değildir.
+- **Standart Hata Sözleşmesi (`AppError`):** Frontend'e dönen tüm hatalar `{ code, message, retryable, source? }` biçimindedir. İzin verilen kodlar: `NET_OFFLINE`, `NET_TIMEOUT`, `ADAPTER_RATE_LIMITED`, `ADAPTER_SCHEMA_DRIFT`, `LOCATION_NO_BRANCH`, `SYNC_DEFERRED`, `OPT_PARTIAL_STOCK`.
+- **Mobil/Masaüstü Ortak Giriş:** Tüm uygulama mantığı ve Tauri komutları `src-tauri/src/lib.rs` içinde tanımlıdır; `main.rs` yalnızca ince bir masaüstü başlatıcıdır.
+
+---
+
+## 2. Ana Veri Akışları
+
+### 2.1. 2 Adımlı Konum/Şube ve 4 Saatlik Hibrit Arama
+1. **Aktif konum profili:** `location_profiles` tablosundan tek aktif profil (`idx_location_profiles_single_active`) okunur.
+2. **Adım 1 — 24 saat şube önbelleği:** `stores` tablosunda aktif profile ait ve `updated_at` yaşı ≤ 24 saat olan şubeler varsa yeniden `fetch_nearest_stores` çağrılmaz. Yoksa adaptörlerden en yakın şubeler çekilip `stores` içine kaydedilir.
+3. **Adım 2 — 4 saat arama önbelleği:** `(location_profile_id, normalized_query)` anahtarıyla `search_cache` sorgulanır. Taze ise canlı HTTP isteği yapılmaz; teklifler ve aktif aktüel rozetler yerel SQLite'tan birleştirilerek döner.
+4. **Canlı sorgu ve kısmi başarı:** Önbellek bayatsa veya `force_refresh` istendiyse, önceki arama `CancellationToken` ile iptal edilir; tüm `MarketSourceAdapter` kaynakları paralel sorgulanır. Gelen ürünler `products` (`ON CONFLICT DO UPDATE` — `INSERT OR REPLACE` yasak, FK cascade korumalı) ve `price_history` tablolarına yazılır.
+5. **Çevrimdışı fallback:** Tüm adaptörler başarısız olursa önce süresi dolmuş `search_cache` (`is_stale = true`), o da yoksa Türkçe ASCII katlanmış `products_fts` (FTS5) yerel indeksi döndürülür.
+6. **Temiz İlk 20 (`top_queries`):** Ham/debounce yarım aramalar `top_queries` tablosuna **asla yazılmaz**; yalnızca kullanıcının tıklayıp detayını açtığı (`record_product_view`) veya sepete eklediği (`add_basket_item`) gerçek ürünler (`canonical_product_key IS NOT NULL AND view_count > 0`) kaydedilir.
+
+### 2.2. Market Defteri, Bölünmüş Sepet Optimizasyonu ve `Muadil` Motoru
+1. `basket_items` (aynı `product_key` eklendiğinde `UNIQUE` indeks üzerinden adet artar) ve `optimizer_settings` (varsayılan: `max_stores = 2`, `min_savings_try = 50.0`) yüklenir.
+2. `get_profile_catalog_offers` aktif profildeki şubelerden aynı kategori ve mevcut ürün anahtarlarına ait aday havuzunu getirir.
+3. `domain/optimizer.rs` tüm kıyaslamaları normalize birim fiyat (`TL/kg`, `TL/L`, `TL/adet`) üzerinden yapar:
+   - **Birebir eşleşme** varsa doğrudan o ürün seçilir.
+   - Yoksa aynı kategori, aynı birim tipi, `±35%` gramaj sınırı, alt-tip koruması (ör. *kaşar* yerine *lor* seçilmez) ve shrinkflation koruması ile en ucuz aday seçilip **`Muadil`** olarak işaretlenir.
+   - Eksik ürünler sessizce yutulmaz; `OPT_PARTIAL_STOCK` uyarısı ile listelenir.
+4. **Tek Market vs. Bölünmüş Sepet:** En ucuz tek market ile en fazla `max_stores` marketli bölünmüş plan kıyaslanır. Tasarruf `min_savings_try` eşiğini karşılamıyorsa tek market önerilir. Markette alınan kalemler işaretlendikçe **Kalan tutar** güncellenir.
+
+### 2.3. 30 Günlük Delta Fiyat Geçmişi
+- `price_history` tablosu **append-only delta** mantığıyla çalışır: `(product_key, store_id)` için en son kayıtlı fiyat yeni fiyatla aynıysa (`|Δ| < 0.005`) yeni satır eklenmez, yalnızca `last_seen_at` güncellenir. Fiyat değiştiğinde yeni ULID kimlikli satır eklenir.
+- `domain/history.rs` son 30 gün içindeki `min_30d`, `avg_30d`, `max_30d`, değişim yüzdesi ve sahte indirim (`is_fake_discount`) analizini üretir.
+
+### 2.4. BİM Haftalık Aktüel Adaptörü
+- `src-tauri/src/adapters/bim_aktuel.rs` yalnızca haftalık aktüel sayfalarını (6 saat TTL, `aktuel_sync_state`) tarar.
+- Türkçe virgül/kuruş ayrımı `parse_bim_price_parts` ile yapılır (`289,00` asla `28900` olmaz); `.product.justImage` afiş kartları elenir ve bozuk tekil kartlar `ADAPTER_SCHEMA_DRIFT` uyarısıyla atlanır.
+- `services/aktuel.rs`, eşleşen ürünlerin altına tek satırlık sade rozet ekler (ör. `Cuma BİM 289 ₺`). Sistem veya push bildirimi gönderilmez.
+
+### 2.5. Turso HTTP `/v2/pipeline` (`server_rev` Cursor + LWW) Senkronizasyonu
+- **Offline-first yerel yazma:** Tüm kullanıcı işlemleri önce yerel SQLite'a yazılır. Uzak senkronizasyon isteğe bağlıdır; yapılandırılmadıysa uygulama tamamen yerel çalışır.
+- **Sunucu revizyon cursor'ı (`server_rev`):**
+  - Uzak şemada `sync_meta (id = 'default', current_rev)` tablosu ve 8 senkron tablosunda (`location_profiles`, `products`, `stores`, `basket_items`, `top_queries`, `optimizer_settings`, `price_history`, `sync_tombstones`) `server_rev` kolonu tutulur.
+  - Push pipeline'ında en az 1 değişiklik varsa başta `current_rev = current_rev + 1` çalışır ve tüm yazılan/güncellenen satırlar bu revizyonu alır.
+  - Pull pipeline'ı cihaz saati yerine `last_pulled_rev == 0` için tüm satırları, `last_pulled_rev > 0` için `WHERE server_rev > ?1` satırlarını çeker; böylece çevrimdışı oluşturulup geç gönderilen kayıtlar diğer cihazlarda **kaybolmaz**.
+  - `ensure_remote_schema`, v1.0 ile açılmış uzak veritabanlarında `PRAGMA table_info` + `ALTER TABLE ... ADD COLUMN server_rev` ile geriye dönük güvenli yükseltme yapar.
+- **Birleştirme sırası ve LWW (`sync_store.rs`):** `products` → `location_profiles` → `stores` (doğrulanmış `location_profile_id` + `updated_at` LWW tek sorguda) → `basket_items` (`UNIQUE(product_key)` + tombstone koruması) → `top_queries` (`MAX(view_count)`) → `optimizer_settings` (LWW) → `price_history` (ULID delta append-only merge) → `sync_tombstones` (silme yayılımı).
+- **Kapsam dışı önbellekler:** `search_cache` (4s TTL) ve `aktuel_deals` / `aktuel_sync_state` (6s TTL) senkronize edilmez.
+- **Kimlik bilgisi güvenliği:** `sync_config.json` Unix'te `0600` izniyle uygulama veri dizininde tutulur. `SyncCredentials` `Debug` çıktısında ve tüm hata/log mesajlarında token `[REDACTED]` olarak maskelenir. Ağ hataları yerel veriye dokunmadan `SYNC_DEFERRED` döndürür.
+
+---
+
+## 3. Modüler SQLite Depolama Yapısı (`src-tauri/src/storage/sqlite/`)
+
+| Dosya | Sorumluluk |
+| :--- | :--- |
+| `mod.rs` | `SqliteRepository` yapısı, `open` / `open_in_memory`, `WAL` & migration kurulumu (`0001`–`0005`), ortak helper'lar, `is_cache_fresh` ve `StorageRepository` trait delegasyonu |
+| `locations.rs` | `location_profiles` ve `stores` CRUD, tek aktif profil kısıtı ve 24 saat şube önbelleği |
+| `catalog.rs` | `products` upsert, FTS5 Türkçe yerel arama, delta `price_history`, 4 saat `search_cache`, gerçek ürün odaklı `top_queries` |
+| `basket.rs` | `basket_items` CRUD + silme tombstone'ları, `optimizer_settings` ve `Muadil` aday havuzu (`get_profile_catalog_offers`) |
+| `aktuel.rs` | `aktuel_deals` ve 6 saat TTL `aktuel_sync_state` |
+| `sync_store.rs` | `sync_state` (`last_pulled_rev` dahil), `collect_sync_changes_since` ve FK-güvenli/LWW `apply_remote_sync_changes` |
+| `tests.rs` | Offline SQLite birim testleri (WAL, tek aktif profil, FTS5, delta geçmiş, migration temizliği, sepet/aktüel) |
+
+---
+
+## 4. Donmuş Migration Politikası ve F-Droid Açık Kaynak Kısıtı
+
+### Donmuş Migration'lar (`0001`–`0005`)
+- `src-tauri/migrations/0001_initial_schema.sql` .. `0005_sync_revision.sql` dosyaları canlı cihazlarda uygulanmış durumdadır ve **değiştirilemez (immutable)** kabul edilir.
+- Her yeni yerel şema değişikliği kullanıcı onayıyla (Anayasa Onay Kapısı #1) yalnızca **`0006_*.sql` ve üzeri** numaralı yeni migration dosyası olarak eklenir.
+
+### F-Droid %100 Açık Kaynak Uyumluluğu
+- Android derlemesinde **sıfır** kapalı/tescilli bağımlılık bulunur: Google Play Services, Firebase, FCM, reklam veya analitik SDK'sı kullanılmaz.
+- Ağ ve TLS katmanı saf açık kaynak `reqwest` + `rustls-tls`, veritabanı katmanı gömülü `rusqlite (bundled)` ile çalışır.
+- Android manifest'inde yalnızca `android.permission.INTERNET` izni yer alır; bildirim izni (`POST_NOTIFICATIONS`), arka plan takip servisi veya telemetri yoktur.
