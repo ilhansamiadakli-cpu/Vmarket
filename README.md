@@ -23,25 +23,13 @@ Tüm veriler yerel SQLite (WAL + FTS5) üzerinde tutulur; ağ yokken önbellekte
 
 ## Ekran Görüntüleri ve Demo
 
-Görseller ve kısa kullanım kayıtları `docs/media/` klasöründe tutulur:
-
-<!--
-Medya ekleme rehberi:
-1. Aşağıdaki dosyaları `docs/media/` altına kaydedin:
-   - `macos-split-view.png`        (Masaüstü arama + ürün detay + 30 günlük fiyat geçmişi)
-   - `market-defteri-optimizer.png` (Market Defteri + Tek Market vs. 2 Market optimizasyonu)
-   - `android-thumb-ux.png`        (Android alt arama çubuğu + aktüel rozet görünümü)
-   - `demo-flow.gif`               (Kısa uçtan uca kullanım akışı)
-2. Aşağıdaki yorum bloğunu kaldırın:
-
-| Masaüstü Split-View | Market Defteri Optimizasyonu | Android Mobil Görünüm |
+| İlk 20 Hızlı Erişim | Arama, Aktüel Rozet & 30 Günlük Geçmiş | Market Defteri & Sepet Optimizasyonu |
 | :---: | :---: | :---: |
-| ![Masaüstü Split-View](docs/media/macos-split-view.png) | ![Market Defteri](docs/media/market-defteri-optimizer.png) | ![Android Mobil](docs/media/android-thumb-ux.png) |
+| ![İlk 20 Hızlı Erişim](docs/media/macos-top-queries.png) | ![Arama, Aktüel Rozet ve 30 Günlük Geçmiş](docs/media/macos-search-detail.png) | ![Market Defteri ve Sepet Optimizasyonu](docs/media/macos-basket-optimizer.png) |
 
-![Kullanım Demosu](docs/media/demo-flow.gif)
--->
+### Kullanım Akışı (Demo)
 
-> `docs/media/` medya dosyaları eklendikten sonra yukarıdaki tablo doğrudan etkinleştirilebilir.
+![Vmarket Kullanım Demosu](docs/media/demo-flow.gif)
 
 ---
 
