@@ -488,3 +488,124 @@
         let loaded_sync = repo.get_aktuel_sync_state("bim_aktuel").await.expect("get sync");
         assert_eq!(loaded_sync.map(|s| s.item_count), Some(1));
     }
+
+    #[tokio::test]
+    async fn migration_0006_creates_indexes_and_batch_loader_preserves_order() {
+        let repo = SqliteRepository::open_in_memory().expect("db acilmali");
+
+        // 0006 indekslerinin olustugunu dogrula
+        let (has_ph_idx, has_tq_idx) = repo
+            .run_blocking(|conn| {
+                let ph: Option<String> = conn
+                    .query_row(
+                        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_price_history_product_last_seen'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(map_db_err)?;
+                let tq: Option<String> = conn
+                    .query_row(
+                        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_top_queries_views'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(map_db_err)?;
+                Ok((ph.is_some(), tq.is_some()))
+            })
+            .await
+            .expect("index check");
+        assert!(has_ph_idx);
+        assert!(has_tq_idx);
+
+        // Coklu urun + coklu sube + gecmis fiyat ile toplu load_products_with_offers siralamasi
+        let prof = sample_profile("prof-1", "Ev", "İstanbul", "Kadıköy", true);
+        repo.upsert_location_profile(prof).await.expect("profil");
+        let now = now_rfc3339();
+        let older = (Utc::now() - Duration::hours(4)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        repo.upsert_stores(&[
+            sample_store("bim-1", MarketChain::Bim, "prof-1", &now),
+            sample_store("a101-1", MarketChain::A101, "prof-1", &now),
+        ])
+        .await
+        .expect("subeler");
+        repo.upsert_products(&[
+            sample_product("p-a", "Ürün A 500 Gr"),
+            sample_product("p-b", "Ürün B 500 Gr"),
+            sample_product("p-c", "Ürün C 500 Gr"),
+        ])
+        .await
+        .expect("urunler");
+
+        repo.record_price_observations(&[
+            // p-a: bim eski 250 -> yeni 190 (en ucuz), a101 210
+            PriceObservation {
+                product_key: "p-a".to_string(),
+                store_id: "bim-1".to_string(),
+                chain: MarketChain::Bim,
+                price_try: 250.0,
+                unit_price_try: Some(500.0),
+                unit_price_basis: Some(UnitPriceBasis::Kg),
+                is_discounted: false,
+                observed_at: older.clone(),
+                source_adapter: "marketfiyati".to_string(),
+            },
+            PriceObservation {
+                product_key: "p-a".to_string(),
+                store_id: "bim-1".to_string(),
+                chain: MarketChain::Bim,
+                price_try: 190.0,
+                unit_price_try: Some(380.0),
+                unit_price_basis: Some(UnitPriceBasis::Kg),
+                is_discounted: true,
+                observed_at: now.clone(),
+                source_adapter: "marketfiyati".to_string(),
+            },
+            PriceObservation {
+                product_key: "p-a".to_string(),
+                store_id: "a101-1".to_string(),
+                chain: MarketChain::A101,
+                price_try: 210.0,
+                unit_price_try: Some(420.0),
+                unit_price_basis: Some(UnitPriceBasis::Kg),
+                is_discounted: false,
+                observed_at: now.clone(),
+                source_adapter: "marketfiyati".to_string(),
+            },
+            // p-c: sadece a101 120
+            PriceObservation {
+                product_key: "p-c".to_string(),
+                store_id: "a101-1".to_string(),
+                chain: MarketChain::A101,
+                price_try: 120.0,
+                unit_price_try: Some(240.0),
+                unit_price_basis: Some(UnitPriceBasis::Kg),
+                is_discounted: false,
+                observed_at: now,
+                source_adapter: "marketfiyati".to_string(),
+            },
+        ])
+        .await
+        .expect("fiyatlar");
+
+        // Ozel ordered_keys sirasi: [p-c, p-b, p-a] -> ayni sirada donmeli
+        let ordered = vec!["p-c".to_string(), "p-b".to_string(), "p-a".to_string()];
+        let loaded = repo
+            .get_latest_offers_for_products(&ordered, "prof-1")
+            .await
+            .expect("batch load");
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded[0].product.product_key, "p-c");
+        assert_eq!(loaded[1].product.product_key, "p-b");
+        assert_eq!(loaded[2].product.product_key, "p-a");
+
+        // p-b teklifsiz, p-c tek teklif, p-a en guncel 2 teklif birim fiyata gore artan sirali
+        assert!(loaded[1].offers.is_empty());
+        assert_eq!(loaded[0].offers.len(), 1);
+        assert_eq!(loaded[2].offers.len(), 2);
+        assert_eq!(loaded[2].offers[0].store_id, "bim-1");
+        assert_eq!(loaded[2].offers[0].price_try, 190.0);
+        assert_eq!(loaded[2].offers[1].store_id, "a101-1");
+        assert_eq!(loaded[2].offers[1].price_try, 210.0);
+    }

@@ -17,16 +17,19 @@ use crate::error::{AppError, ErrorCode};
 use crate::storage::StorageRepository;
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use std::collections::HashMap;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Transaction};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+
+const SQLITE_IN_CHUNK_SIZE: usize = 500;
 
 pub(super) const SCHEMA_0001_SQL: &str = include_str!("../../../migrations/0001_initial_schema.sql");
 pub(super) const SCHEMA_0002_SQL: &str = include_str!("../../../migrations/0002_basket_and_aktuel.sql");
 pub(super) const SCHEMA_0003_SQL: &str = include_str!("../../../migrations/0003_phase3_0_cleanup.sql");
 const SCHEMA_0004_SQL: &str = include_str!("../../../migrations/0004_sync_metadata.sql");
 const SCHEMA_0005_SQL: &str = include_str!("../../../migrations/0005_sync_revision.sql");
+const SCHEMA_0006_SQL: &str = include_str!("../../../migrations/0006_query_indexes.sql");
 
 #[derive(Clone)]
 pub struct SqliteRepository {
@@ -78,6 +81,7 @@ impl SqliteRepository {
         Self::apply_migration(conn, 3, SCHEMA_0003_SQL)?;
         Self::apply_migration(conn, 4, SCHEMA_0004_SQL)?;
         Self::apply_migration(conn, 5, SCHEMA_0005_SQL)?;
+        Self::apply_migration(conn, 6, SCHEMA_0006_SQL)?;
 
         Ok(())
     }
@@ -102,12 +106,21 @@ impl SqliteRepository {
             .map_err(map_db_err)?;
 
         if applied.is_none() {
-            conn.execute_batch(sql).map_err(map_db_err)?;
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                params![version, now_rfc3339()],
-            )
-            .map_err(map_db_err)?;
+            conn.execute_batch("BEGIN IMMEDIATE").map_err(map_db_err)?;
+            let outcome = (|| -> Result<(), AppError> {
+                conn.execute_batch(sql).map_err(map_db_err)?;
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                    params![version, now_rfc3339()],
+                )
+                .map_err(map_db_err)?;
+                conn.execute_batch("COMMIT").map_err(map_db_err)?;
+                Ok(())
+            })();
+            if let Err(err) = outcome {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(err);
+            }
         }
 
         Ok(())
@@ -208,83 +221,98 @@ pub(super) fn load_products_with_offers(
         return Ok(Vec::new());
     }
 
-    let mut products_map: HashMap<String, Product> = HashMap::new();
-    let mut offers_map: HashMap<String, Vec<StoreOffer>> = HashMap::new();
-
+    let mut seen = HashSet::with_capacity(ordered_keys.len());
+    let mut unique_keys: Vec<&str> = Vec::with_capacity(ordered_keys.len());
     for key in ordered_keys {
-        let product = conn
-            .query_row(
-                "SELECT product_key, barcode, title, brand, canonical_name, canonical_category,
-                        unit_type, net_quantity, pack_count, image_url, source_adapter,
-                        first_seen_at, updated_at
-                 FROM products
-                 WHERE product_key = ?1",
-                params![key],
-                row_to_product,
-            )
-            .optional()
+        if seen.insert(key.as_str()) {
+            unique_keys.push(key.as_str());
+        }
+    }
+
+    let mut products_map: HashMap<String, Product> = HashMap::with_capacity(unique_keys.len());
+    let mut offers_map: HashMap<String, Vec<StoreOffer>> = HashMap::with_capacity(unique_keys.len());
+
+    for chunk in unique_keys.chunks(SQLITE_IN_CHUNK_SIZE) {
+        let prod_placeholders = (1..=chunk.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        let prod_sql = format!(
+            "SELECT product_key, barcode, title, brand, canonical_name, canonical_category,
+                    unit_type, net_quantity, pack_count, image_url, source_adapter,
+                    first_seen_at, updated_at
+             FROM products
+             WHERE product_key IN ({prod_placeholders})"
+        );
+        let mut prod_stmt = conn.prepare(&prod_sql).map_err(map_db_err)?;
+        let prod_rows = prod_stmt
+            .query_map(params_from_iter(chunk.iter().copied()), row_to_product)
             .map_err(map_db_err)?;
+        for row in prod_rows {
+            let product = row.map_err(map_db_err)?;
+            products_map.insert(product.product_key.clone(), product);
+        }
 
-        let Some(product) = product else {
-            continue;
-        };
+        let offer_placeholders = (2..=(chunk.len() + 1))
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
 
-        // Her (store_id) icin en son price_history kaydini sec.
-        let mut stmt = conn
-            .prepare(
-                "SELECT ph.store_id, ph.chain, s.branch_name, ph.price_try,
+        let offer_sql = format!(
+            "SELECT product_key, store_id, chain, branch_name, price_try,
+                    unit_price_try, unit_price_basis, is_discounted,
+                    observed_at, last_seen_at, source_adapter
+             FROM (
+                 SELECT ph.product_key, ph.store_id, ph.chain, s.branch_name, ph.price_try,
                         ph.unit_price_try, ph.unit_price_basis, ph.is_discounted,
-                        ph.observed_at, ph.last_seen_at, ph.source_adapter
+                        ph.observed_at, ph.last_seen_at, ph.source_adapter,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY ph.product_key, ph.store_id
+                            ORDER BY ph.observed_at DESC, ph.last_seen_at DESC, ph.id DESC
+                        ) AS rn
                  FROM price_history ph
                  JOIN stores s ON s.id = ph.store_id
-                 WHERE ph.product_key = ?1
-                   AND s.location_profile_id = ?2
-                   AND ph.rowid = (
-                       SELECT ph2.rowid
-                       FROM price_history ph2
-                       WHERE ph2.product_key = ph.product_key
-                         AND ph2.store_id = ph.store_id
-                       ORDER BY ph2.observed_at DESC, ph2.last_seen_at DESC, ph2.id DESC
-                       LIMIT 1
-                   )
-                 ORDER BY COALESCE(ph.unit_price_try, ph.price_try) ASC, ph.price_try ASC",
-            )
-            .map_err(map_db_err)?;
-
-        let offer_iter = stmt
-            .query_map(params![key, location_profile_id], |row| {
-                let chain_raw: String = row.get(1)?;
-                let basis_raw: Option<String> = row.get(5)?;
-                let discounted_int: i64 = row.get(6)?;
+                 WHERE s.location_profile_id = ?1
+                   AND ph.product_key IN ({offer_placeholders})
+             )
+             WHERE rn = 1
+             ORDER BY product_key ASC, COALESCE(unit_price_try, price_try) ASC, price_try ASC"
+        );
+        let mut offer_stmt = conn.prepare(&offer_sql).map_err(map_db_err)?;
+        let offer_params = std::iter::once(location_profile_id).chain(chunk.iter().copied());
+        let offer_rows = offer_stmt
+            .query_map(params_from_iter(offer_params), |row| {
+                let product_key: String = row.get(0)?;
+                let chain_raw: String = row.get(2)?;
+                let basis_raw: Option<String> = row.get(6)?;
+                let discounted_int: i64 = row.get(7)?;
                 Ok((
+                    product_key,
                     chain_raw,
                     StoreOffer {
-                        store_id: row.get(0)?,
+                        store_id: row.get(1)?,
                         chain: MarketChain::A101,
-                        branch_name: row.get(2)?,
-                        price_try: row.get(3)?,
-                        unit_price_try: row.get(4)?,
+                        branch_name: row.get(3)?,
+                        price_try: row.get(4)?,
+                        unit_price_try: row.get(5)?,
                         unit_price_basis: basis_raw.as_deref().and_then(UnitPriceBasis::from_db_str),
                         is_discounted: discounted_int == 1,
-                        observed_at: row.get(7)?,
-                        last_seen_at: row.get(8)?,
-                        source_adapter: row.get(9)?,
+                        observed_at: row.get(8)?,
+                        last_seen_at: row.get(9)?,
+                        source_adapter: row.get(10)?,
                     },
                 ))
             })
             .map_err(map_db_err)?;
 
-        let mut offers = Vec::new();
-        for item in offer_iter {
-            let (chain_raw, mut offer) = item.map_err(map_db_err)?;
+        for row in offer_rows {
+            let (product_key, chain_raw, mut offer) = row.map_err(map_db_err)?;
             if let Some(chain) = MarketChain::from_db_str(&chain_raw) {
                 offer.chain = chain;
-                offers.push(offer);
+                offers_map.entry(product_key).or_default().push(offer);
             }
         }
-
-        products_map.insert(key.clone(), product);
-        offers_map.insert(key.clone(), offers);
     }
 
     let mut out = Vec::with_capacity(products_map.len());
