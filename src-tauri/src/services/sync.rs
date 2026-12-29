@@ -390,6 +390,317 @@ fn resolve_baton_endpoint(base_url: &str, fallback: &str) -> String {
     }
 }
 
+fn build_pipeline_request_body(
+    baton: Option<&str>,
+    chunk: &[PipelineStatement],
+    close_stream: bool,
+) -> Value {
+    let mut requests: Vec<Value> = chunk.iter().map(|s| s.to_request_json()).collect();
+    if close_stream {
+        requests.push(json!({ "type": "close" }));
+    }
+    match baton {
+        Some(b) => json!({ "baton": b, "requests": requests }),
+        None => json!({ "requests": requests }),
+    }
+}
+
+fn build_rollback_request_body(baton: &str) -> Value {
+    json!({
+        "baton": baton,
+        "requests": [
+            PipelineStatement::new("ROLLBACK", vec![]).to_request_json(),
+            { "type": "close" }
+        ]
+    })
+}
+
+fn parse_pipeline_batch_response(
+    json_body: &Value,
+    expected_len: usize,
+    auth_token: &str,
+) -> Result<PipelineBatchResponse, PipelineBatchError> {
+    let next_baton = json_body
+        .get("baton")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let next_base_url = json_body
+        .get("base_url")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let Some(results) = json_body.get("results").and_then(Value::as_array) else {
+        return Err(PipelineBatchError {
+            error: AppError::new(
+                ErrorCode::SyncDeferred,
+                "Turso yanitinda results alani bulunamadi",
+                true,
+            )
+            .with_source(SYNC_SOURCE_ID),
+            baton: next_baton,
+            base_url: next_base_url,
+        });
+    };
+
+    if results.len() < expected_len {
+        return Err(PipelineBatchError {
+            error: AppError::new(
+                ErrorCode::SyncDeferred,
+                "Turso yanitinda eksik sonuc sayisi",
+                true,
+            )
+            .with_source(SYNC_SOURCE_ID),
+            baton: next_baton,
+            base_url: next_base_url,
+        });
+    }
+
+    let mut parsed = Vec::with_capacity(expected_len);
+    for res in results.iter().take(expected_len) {
+        let rtype = res.get("type").and_then(Value::as_str).unwrap_or("");
+        if rtype != "ok" {
+            let raw_err = res
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("Uzak veritabani sorgu hatasi");
+            let safe_err = redact_token_if_present(raw_err, auth_token);
+            tracing::warn!(
+                error = %safe_err,
+                rtype = %rtype,
+                "SYNC_DEFERRED: Turso pipeline sorgusu hata dondu"
+            );
+            return Err(PipelineBatchError {
+                error: AppError::new(
+                    ErrorCode::SyncDeferred,
+                    "Uzak veritabani senkronizasyonu ertelendi",
+                    true,
+                )
+                .with_source(SYNC_SOURCE_ID),
+                baton: next_baton,
+                base_url: next_base_url,
+            });
+        }
+
+        let rows = res
+            .get("response")
+            .and_then(|r| r.get("result"))
+            .and_then(|r| r.get("rows"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|row| row.as_array().cloned())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        parsed.push(PipelineQueryResult { rows });
+    }
+
+    Ok(PipelineBatchResponse {
+        results: parsed,
+        baton: next_baton,
+        base_url: next_base_url,
+    })
+}
+
+#[async_trait]
+trait HranaPipelineExchange: Send + Sync {
+    async fn post_pipeline_json(
+        &self,
+        endpoint: &str,
+        auth_header: &str,
+        body: &Value,
+        cancel: CancellationToken,
+    ) -> Result<Value, AppError>;
+
+    async fn post_rollback_json(&self, endpoint: &str, auth_header: &str, body: &Value);
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_pipeline_batch_via<E: HranaPipelineExchange + ?Sized>(
+    exchange: &E,
+    endpoint: &str,
+    auth_header: &str,
+    auth_token: &str,
+    baton: Option<&str>,
+    chunk: &[PipelineStatement],
+    close_stream: bool,
+    cancel: CancellationToken,
+) -> Result<PipelineBatchResponse, PipelineBatchError> {
+    let body = build_pipeline_request_body(baton, chunk, close_stream);
+    let json_body = exchange
+        .post_pipeline_json(endpoint, auth_header, &body, cancel)
+        .await
+        .map_err(|error| PipelineBatchError {
+            error,
+            baton: None,
+            base_url: None,
+        })?;
+    parse_pipeline_batch_response(&json_body, chunk.len(), auth_token)
+}
+
+async fn best_effort_rollback_via<E: HranaPipelineExchange + ?Sized>(
+    exchange: &E,
+    endpoint: &str,
+    auth_header: &str,
+    baton: &str,
+) {
+    let body = build_rollback_request_body(baton);
+    exchange.post_rollback_json(endpoint, auth_header, &body).await;
+}
+
+async fn execute_transaction_via<E: HranaPipelineExchange + ?Sized>(
+    exchange: &E,
+    creds: &SyncCredentials,
+    statements: &[PipelineStatement],
+    read_only: bool,
+    cancel: CancellationToken,
+) -> Result<Vec<PipelineQueryResult>, AppError> {
+    if statements.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut active_endpoint = normalize_pipeline_url(&creds.database_url)?;
+    let auth_header = format!("Bearer {}", creds.auth_token.trim());
+
+    // 1. Transaction'i ayri bir istekte baslat; BEGIN basarisizsa hicbir DML calistirma.
+    let begin_stmt = [PipelineStatement::new(
+        if read_only {
+            "BEGIN"
+        } else {
+            "BEGIN IMMEDIATE"
+        },
+        vec![],
+    )];
+    let begin_batch = match send_pipeline_batch_via(
+        exchange,
+        &active_endpoint,
+        &auth_header,
+        &creds.auth_token,
+        None,
+        &begin_stmt,
+        false,
+        cancel.child_token(),
+    )
+    .await
+    {
+        Ok(batch) => batch,
+        Err(batch_err) => {
+            if let Some(ref base) = batch_err.base_url {
+                active_endpoint = resolve_baton_endpoint(base, &active_endpoint);
+            }
+            if let Some(rollback_baton) = batch_err.baton {
+                best_effort_rollback_via(exchange, &active_endpoint, &auth_header, &rollback_baton)
+                    .await;
+            }
+            return Err(batch_err.error);
+        }
+    };
+
+    if let Some(ref base) = begin_batch.base_url {
+        active_endpoint = resolve_baton_endpoint(base, &active_endpoint);
+    }
+    let mut active_baton = match begin_batch.baton {
+        Some(baton) => Some(baton),
+        None => {
+            return Err(AppError::new(
+                ErrorCode::SyncDeferred,
+                "Turso transaction oturumu beklenmedik sekilde kapandi",
+                true,
+            )
+            .with_source(SYNC_SOURCE_ID));
+        }
+    };
+
+    // 2. Tum veri komutlarini COMMIT eklemeden ve akisi kapatmadan chunk'lar halinde gonder.
+    let mut raw_results = Vec::with_capacity(statements.len());
+    for chunk in statements.chunks(MAX_PIPELINE_BATCH) {
+        match send_pipeline_batch_via(
+            exchange,
+            &active_endpoint,
+            &auth_header,
+            &creds.auth_token,
+            active_baton.as_deref(),
+            chunk,
+            false,
+            cancel.child_token(),
+        )
+        .await
+        {
+            Ok(batch) => {
+                if let Some(ref base) = batch.base_url {
+                    active_endpoint = resolve_baton_endpoint(base, &active_endpoint);
+                }
+                active_baton = batch.baton;
+                raw_results.extend(batch.results);
+
+                if active_baton.is_none() {
+                    return Err(AppError::new(
+                        ErrorCode::SyncDeferred,
+                        "Turso transaction oturumu beklenmedik sekilde kapandi",
+                        true,
+                    )
+                    .with_source(SYNC_SOURCE_ID));
+                }
+            }
+            Err(batch_err) => {
+                if let Some(ref base) = batch_err.base_url {
+                    active_endpoint = resolve_baton_endpoint(base, &active_endpoint);
+                }
+                if let Some(rollback_baton) = batch_err.baton.or(active_baton.take()) {
+                    best_effort_rollback_via(
+                        exchange,
+                        &active_endpoint,
+                        &auth_header,
+                        &rollback_baton,
+                    )
+                    .await;
+                }
+                return Err(batch_err.error);
+            }
+        }
+    }
+
+    if raw_results.len() != statements.len() {
+        if let Some(rollback_baton) = active_baton.take() {
+            best_effort_rollback_via(exchange, &active_endpoint, &auth_header, &rollback_baton)
+                .await;
+        }
+        return Err(AppError::new(
+            ErrorCode::SyncDeferred,
+            "Turso transaction yanit sayisi beklenenden farkli",
+            true,
+        )
+        .with_source(SYNC_SOURCE_ID));
+    }
+
+    // 3. Tum komutlarin basarili oldugu dogrulandiktan sonra COMMIT'i ayri istekte gonder.
+    let commit_stmt = [PipelineStatement::new("COMMIT", vec![])];
+    let commit_baton = active_baton.take();
+    if let Err(batch_err) = send_pipeline_batch_via(
+        exchange,
+        &active_endpoint,
+        &auth_header,
+        &creds.auth_token,
+        commit_baton.as_deref(),
+        &commit_stmt,
+        true,
+        cancel.child_token(),
+    )
+    .await
+    {
+        if let Some(ref base) = batch_err.base_url {
+            active_endpoint = resolve_baton_endpoint(base, &active_endpoint);
+        }
+        if let Some(rollback_baton) = batch_err.baton.or(commit_baton) {
+            best_effort_rollback_via(exchange, &active_endpoint, &auth_header, &rollback_baton)
+                .await;
+        }
+        return Err(batch_err.error);
+    }
+
+    Ok(raw_results)
+}
+
 #[derive(Clone)]
 pub struct TursoHttpTransport {
     client: Client,
@@ -411,43 +722,31 @@ impl TursoHttpTransport {
             })?;
         Ok(Self { client })
     }
+}
 
-    async fn send_pipeline_batch(
+#[async_trait]
+impl HranaPipelineExchange for TursoHttpTransport {
+    async fn post_pipeline_json(
         &self,
         endpoint: &str,
         auth_header: &str,
-        auth_token: &str,
-        baton: Option<&str>,
-        chunk: &[PipelineStatement],
-        close_stream: bool,
+        body: &Value,
         cancel: CancellationToken,
-    ) -> Result<PipelineBatchResponse, PipelineBatchError> {
-        let mut requests: Vec<Value> = chunk.iter().map(|s| s.to_request_json()).collect();
-        if close_stream {
-            requests.push(json!({ "type": "close" }));
-        }
-        let body = match baton {
-            Some(b) => json!({ "baton": b, "requests": requests }),
-            None => json!({ "requests": requests }),
-        };
-
+    ) -> Result<Value, AppError> {
         let response = tokio::select! {
             _ = cancel.cancelled() => {
-                return Err(PipelineBatchError {
-                    error: AppError::new(
-                        ErrorCode::SyncDeferred,
-                        "Senkronizasyon istegi iptal edildi",
-                        true,
-                    ).with_source(SYNC_SOURCE_ID),
-                    baton: None,
-                    base_url: None,
-                });
+                return Err(AppError::new(
+                    ErrorCode::SyncDeferred,
+                    "Senkronizasyon istegi iptal edildi",
+                    true,
+                )
+                .with_source(SYNC_SOURCE_ID));
             }
             res = self.client
                 .post(endpoint)
                 .header(CONTENT_TYPE, "application/json")
                 .header(AUTHORIZATION, auth_header)
-                .json(&body)
+                .json(body)
                 .send() => {
                 res.map_err(|err| {
                     let msg = if err.is_timeout() {
@@ -455,162 +754,60 @@ impl TursoHttpTransport {
                     } else {
                         "Senkronizasyon sunucusuna baglanilamadi"
                     };
-                    PipelineBatchError {
-                        error: AppError::new(ErrorCode::SyncDeferred, msg, true)
-                            .with_source(SYNC_SOURCE_ID),
-                        baton: None,
-                        base_url: None,
-                    }
+                    AppError::new(ErrorCode::SyncDeferred, msg, true)
+                        .with_source(SYNC_SOURCE_ID)
                 })?
             }
         };
 
         let status = response.status();
         if status.as_u16() == 401 || status.as_u16() == 403 {
-            return Err(PipelineBatchError {
-                error: AppError::new(
-                    ErrorCode::SyncDeferred,
-                    "Turso kimlik dogrulamasi basarisiz (token kontrol edin)",
-                    false,
-                )
-                .with_source(SYNC_SOURCE_ID),
-                baton: None,
-                base_url: None,
-            });
+            return Err(AppError::new(
+                ErrorCode::SyncDeferred,
+                "Turso kimlik dogrulamasi basarisiz (token kontrol edin)",
+                false,
+            )
+            .with_source(SYNC_SOURCE_ID));
         }
         if !status.is_success() {
-            return Err(PipelineBatchError {
-                error: AppError::new(
-                    ErrorCode::SyncDeferred,
-                    format!("Turso senkronizasyon HTTP hatasi: {}", status.as_u16()),
-                    true,
-                )
-                .with_source(SYNC_SOURCE_ID),
-                baton: None,
-                base_url: None,
-            });
+            return Err(AppError::new(
+                ErrorCode::SyncDeferred,
+                format!("Turso senkronizasyon HTTP hatasi: {}", status.as_u16()),
+                true,
+            )
+            .with_source(SYNC_SOURCE_ID));
         }
 
-        let json_body: Value = tokio::select! {
+        tokio::select! {
             _ = cancel.cancelled() => {
-                return Err(PipelineBatchError {
-                    error: AppError::new(
-                        ErrorCode::SyncDeferred,
-                        "Senkronizasyon yaniti iptal edildi",
-                        true,
-                    ).with_source(SYNC_SOURCE_ID),
-                    baton: None,
-                    base_url: None,
-                });
+                Err(AppError::new(
+                    ErrorCode::SyncDeferred,
+                    "Senkronizasyon yaniti iptal edildi",
+                    true,
+                )
+                .with_source(SYNC_SOURCE_ID))
             }
             res = response.json() => {
-                res.map_err(|_| PipelineBatchError {
-                    error: AppError::new(
+                res.map_err(|_| {
+                    AppError::new(
                         ErrorCode::SyncDeferred,
                         "Turso yaniti cozumlenemedi",
                         true,
                     )
-                    .with_source(SYNC_SOURCE_ID),
-                    baton: None,
-                    base_url: None,
-                })?
-            }
-        };
-
-        let next_baton = json_body
-            .get("baton")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        let next_base_url = json_body
-            .get("base_url")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-
-        let Some(results) = json_body.get("results").and_then(Value::as_array) else {
-            return Err(PipelineBatchError {
-                error: AppError::new(
-                    ErrorCode::SyncDeferred,
-                    "Turso yanitinda results alani bulunamadi",
-                    true,
-                )
-                .with_source(SYNC_SOURCE_ID),
-                baton: next_baton,
-                base_url: next_base_url,
-            });
-        };
-
-        if results.len() < chunk.len() {
-            return Err(PipelineBatchError {
-                error: AppError::new(
-                    ErrorCode::SyncDeferred,
-                    "Turso yanitinda eksik sonuc sayisi",
-                    true,
-                )
-                .with_source(SYNC_SOURCE_ID),
-                baton: next_baton,
-                base_url: next_base_url,
-            });
-        }
-
-        let mut parsed = Vec::with_capacity(chunk.len());
-        for res in results.iter().take(chunk.len()) {
-            let rtype = res.get("type").and_then(Value::as_str).unwrap_or("");
-            if rtype == "error" {
-                let raw_err = res
-                    .get("error")
-                    .and_then(|e| e.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Uzak veritabani sorgu hatasi");
-                let safe_err = redact_token_if_present(raw_err, auth_token);
-                tracing::warn!(error = %safe_err, "SYNC_DEFERRED: Turso pipeline sorgusu hata dondu");
-                return Err(PipelineBatchError {
-                    error: AppError::new(
-                        ErrorCode::SyncDeferred,
-                        "Uzak veritabani senkronizasyonu ertelendi",
-                        true,
-                    )
-                    .with_source(SYNC_SOURCE_ID),
-                    baton: next_baton,
-                    base_url: next_base_url,
-                });
-            }
-
-            let rows = res
-                .get("response")
-                .and_then(|r| r.get("result"))
-                .and_then(|r| r.get("rows"))
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|row| row.as_array().cloned())
-                        .collect::<Vec<_>>()
+                    .with_source(SYNC_SOURCE_ID)
                 })
-                .unwrap_or_default();
-            parsed.push(PipelineQueryResult { rows });
+            }
         }
-
-        Ok(PipelineBatchResponse {
-            results: parsed,
-            baton: next_baton,
-            base_url: next_base_url,
-        })
     }
 
-    async fn best_effort_rollback(&self, endpoint: &str, auth_header: &str, baton: &str) {
-        let body = json!({
-            "baton": baton,
-            "requests": [
-                PipelineStatement::new("ROLLBACK", vec![]).to_request_json(),
-                { "type": "close" }
-            ]
-        });
+    async fn post_rollback_json(&self, endpoint: &str, auth_header: &str, body: &Value) {
         let _ = tokio::time::timeout(
-            Duration::from_secs(2),
+            Duration::from_secs(5),
             self.client
                 .post(endpoint)
                 .header(CONTENT_TYPE, "application/json")
                 .header(AUTHORIZATION, auth_header)
-                .json(&body)
+                .json(body)
                 .send(),
         )
         .await;
@@ -633,18 +830,18 @@ impl SyncRemoteTransport for TursoHttpTransport {
         let mut out = Vec::with_capacity(statements.len());
 
         for chunk in statements.chunks(MAX_PIPELINE_BATCH) {
-            let batch = self
-                .send_pipeline_batch(
-                    &endpoint,
-                    &auth_header,
-                    &creds.auth_token,
-                    None,
-                    chunk,
-                    true,
-                    cancel.child_token(),
-                )
-                .await
-                .map_err(|e| e.error)?;
+            let batch = send_pipeline_batch_via(
+                self,
+                &endpoint,
+                &auth_header,
+                &creds.auth_token,
+                None,
+                chunk,
+                true,
+                cancel.child_token(),
+            )
+            .await
+            .map_err(|e| e.error)?;
             out.extend(batch.results);
         }
 
@@ -658,83 +855,7 @@ impl SyncRemoteTransport for TursoHttpTransport {
         read_only: bool,
         cancel: CancellationToken,
     ) -> Result<Vec<PipelineQueryResult>, AppError> {
-        if statements.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut active_endpoint = normalize_pipeline_url(&creds.database_url)?;
-        let auth_header = format!("Bearer {}", creds.auth_token.trim());
-
-        let mut wrapped = Vec::with_capacity(statements.len() + 2);
-        wrapped.push(PipelineStatement::new(
-            if read_only {
-                "BEGIN"
-            } else {
-                "BEGIN IMMEDIATE"
-            },
-            vec![],
-        ));
-        wrapped.extend(statements.iter().cloned());
-        wrapped.push(PipelineStatement::new("COMMIT", vec![]));
-
-        let chunks: Vec<&[PipelineStatement]> = wrapped.chunks(MAX_PIPELINE_BATCH).collect();
-        let mut raw_results = Vec::with_capacity(wrapped.len());
-        let mut active_baton: Option<String> = None;
-
-        for (idx, chunk) in chunks.iter().enumerate() {
-            let is_last = idx + 1 == chunks.len();
-            match self
-                .send_pipeline_batch(
-                    &active_endpoint,
-                    &auth_header,
-                    &creds.auth_token,
-                    active_baton.as_deref(),
-                    chunk,
-                    is_last,
-                    cancel.child_token(),
-                )
-                .await
-            {
-                Ok(batch) => {
-                    if let Some(ref base) = batch.base_url {
-                        active_endpoint = resolve_baton_endpoint(base, &active_endpoint);
-                    }
-                    active_baton = batch.baton;
-                    raw_results.extend(batch.results);
-
-                    if !is_last && active_baton.is_none() {
-                        return Err(AppError::new(
-                            ErrorCode::SyncDeferred,
-                            "Turso transaction oturumu beklenmedik sekilde kapandi",
-                            true,
-                        )
-                        .with_source(SYNC_SOURCE_ID));
-                    }
-                }
-                Err(batch_err) => {
-                    if let Some(ref base) = batch_err.base_url {
-                        active_endpoint = resolve_baton_endpoint(base, &active_endpoint);
-                    }
-                    if let Some(rollback_baton) = batch_err.baton.or(active_baton.take()) {
-                        self.best_effort_rollback(&active_endpoint, &auth_header, &rollback_baton)
-                            .await;
-                    }
-                    return Err(batch_err.error);
-                }
-            }
-        }
-
-        if raw_results.len() != statements.len() + 2 {
-            return Err(AppError::new(
-                ErrorCode::SyncDeferred,
-                "Turso transaction yanit sayisi beklenenden farkli",
-                true,
-            )
-            .with_source(SYNC_SOURCE_ID));
-        }
-
-        raw_results.pop(); // sentetik COMMIT
-        raw_results.remove(0); // sentetik BEGIN / BEGIN IMMEDIATE
-        Ok(raw_results)
+        execute_transaction_via(self, creds, statements, read_only, cancel).await
     }
 }
 
@@ -3451,5 +3572,428 @@ mod tests {
         );
         assert_eq!(c_templates[0].id, tpl.id);
         assert_eq!(c_templates[0].items.len(), 1);
+    }
+
+    struct MockHranaV2Exchange {
+        conn: std::sync::Mutex<Connection>,
+        active_baton: std::sync::Mutex<Option<String>>,
+        baton_seq: std::sync::Mutex<u64>,
+        request_log: std::sync::Mutex<Vec<Vec<String>>>,
+    }
+
+    impl MockHranaV2Exchange {
+        fn new(init_sql: &str) -> Self {
+            let conn = Connection::open_in_memory().expect("hrana mock sqlite");
+            conn.execute_batch(init_sql).expect("init mock schema");
+            Self {
+                conn: std::sync::Mutex::new(conn),
+                active_baton: std::sync::Mutex::new(None),
+                baton_seq: std::sync::Mutex::new(0),
+                request_log: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn handle_request(&self, body: &Value) -> Result<Value, AppError> {
+            let incoming_baton = body
+                .get("baton")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let mut baton_guard = self.active_baton.lock().expect("baton lock");
+            if let Some(ref b) = incoming_baton {
+                if baton_guard.as_deref() != Some(b.as_str()) {
+                    return Err(AppError::new(
+                        ErrorCode::SyncDeferred,
+                        "Turso senkronizasyon HTTP hatasi: 400",
+                        true,
+                    )
+                    .with_source(SYNC_SOURCE_ID));
+                }
+            }
+
+            let req_list = body
+                .get("requests")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+
+            let mut step_log = Vec::new();
+            let mut results = Vec::with_capacity(req_list.len());
+            let mut closed = false;
+
+            {
+                let conn_guard = self.conn.lock().expect("mock hrana conn lock");
+                for item in &req_list {
+                    let ty = item.get("type").and_then(Value::as_str).unwrap_or("");
+                    if ty == "close" {
+                        step_log.push("close".to_string());
+                        if !conn_guard.is_autocommit() {
+                            let _ = conn_guard.execute_batch("ROLLBACK");
+                        }
+                        closed = true;
+                        *baton_guard = None;
+                        results.push(json!({
+                            "type": "ok",
+                            "response": { "type": "close" }
+                        }));
+                        continue;
+                    }
+                    if ty == "execute" {
+                        let sql = item
+                            .get("stmt")
+                            .and_then(|s| s.get("sql"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let args = item
+                            .get("stmt")
+                            .and_then(|s| s.get("args"))
+                            .and_then(Value::as_array)
+                            .cloned()
+                            .unwrap_or_default();
+                        step_log.push(sql.to_string());
+
+                        // Gercek Turso Hrana v2 gibi: bir komut hata verse bile
+                        // ayni pipeline icindeki sonraki komutlari calistirmaya devam eder.
+                        let stmt = PipelineStatement {
+                            sql: sql.to_string(),
+                            args,
+                        };
+                        match InMemoryRemoteTransport::execute_statement_on_conn(&conn_guard, &stmt)
+                        {
+                            Ok(res) => {
+                                results.push(json!({
+                                    "type": "ok",
+                                    "response": {
+                                        "type": "execute",
+                                        "result": {
+                                            "cols": [],
+                                            "rows": res.rows
+                                        }
+                                    }
+                                }));
+                            }
+                            Err(err) => {
+                                results.push(json!({
+                                    "type": "error",
+                                    "error": { "message": err.message }
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+
+            self.request_log
+                .lock()
+                .expect("request log lock")
+                .push(step_log);
+
+            if !closed {
+                let mut seq = self.baton_seq.lock().expect("baton seq lock");
+                *seq += 1;
+                *baton_guard = Some(format!("baton-{}", *seq));
+            }
+
+            Ok(json!({
+                "baton": baton_guard.clone(),
+                "base_url": Value::Null,
+                "results": results,
+            }))
+        }
+
+        fn row_count(&self, table: &str) -> i64 {
+            let guard = self.conn.lock().expect("row_count lock");
+            guard
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .expect("count query")
+        }
+
+        fn requests(&self) -> Vec<Vec<String>> {
+            self.request_log.lock().expect("requests lock").clone()
+        }
+    }
+
+    #[async_trait]
+    impl HranaPipelineExchange for MockHranaV2Exchange {
+        async fn post_pipeline_json(
+            &self,
+            _endpoint: &str,
+            _auth_header: &str,
+            body: &Value,
+            _cancel: CancellationToken,
+        ) -> Result<Value, AppError> {
+            self.handle_request(body)
+        }
+
+        async fn post_rollback_json(&self, _endpoint: &str, _auth_header: &str, body: &Value) {
+            let _ = self.handle_request(body);
+        }
+    }
+
+    #[tokio::test]
+    async fn hrana_wire_mid_transaction_error_sends_rollback_and_never_commits() {
+        let exchange = MockHranaV2Exchange::new(
+            "CREATE TABLE tx_probe (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);",
+        );
+        let creds = SyncCredentials {
+            database_url: "libsql://vmarket-test.turso.io".to_string(),
+            auth_token: "test-token".to_string(),
+        };
+
+        // 1. Tek batch icinde ortadaki komut hata verdiginde COMMIT hic gonderilmemeli ve 0 satir kalmali
+        let stmts = vec![
+            PipelineStatement::new(
+                "INSERT INTO tx_probe (id, label) VALUES (?, ?)",
+                vec![arg_text("r-1"), arg_text("first")],
+            ),
+            PipelineStatement::new(
+                "INSERT INTO tx_probe (id, label) VALUES (?, ?)",
+                vec![arg_text("r-2"), json!({ "type": "null" })],
+            ),
+            PipelineStatement::new(
+                "INSERT INTO tx_probe (id, label) VALUES (?, ?)",
+                vec![arg_text("r-3"), arg_text("third")],
+            ),
+        ];
+
+        let err = execute_transaction_via(&exchange, &creds, &stmts, false, CancellationToken::new())
+            .await
+            .expect_err("ortadaki komut hatasi transaction'i dusurmeli");
+        assert_eq!(err.code, ErrorCode::SyncDeferred);
+        assert_eq!(
+            exchange.row_count("tx_probe"),
+            0,
+            "ortada hata olustugunda uzak veritabaninda hicbir satir kalmamali"
+        );
+
+        let log = exchange.requests();
+        assert!(
+            !log.iter()
+                .any(|batch| batch.iter().any(|sql| sql == "COMMIT")),
+            "hatali transaction icin COMMIT kesinlikle gonderilmemeli: {log:?}"
+        );
+        assert!(
+            log.last()
+                .is_some_and(|batch| batch.iter().any(|sql| sql == "ROLLBACK")),
+            "hatali transaction sonrasinda ROLLBACK gonderilmeli: {log:?}"
+        );
+
+        // 2. Coklu chunk (> 40 komut) icinde 2. chunk'ta ortadaki komut hata verdiginde de 0 satir kalmali
+        let mut multi_stmts = Vec::new();
+        for idx in 1..=45 {
+            let label = if idx == 42 {
+                json!({ "type": "null" })
+            } else {
+                arg_text(&format!("row-{idx}"))
+            };
+            multi_stmts.push(PipelineStatement::new(
+                "INSERT INTO tx_probe (id, label) VALUES (?, ?)",
+                vec![arg_text(&format!("m-{idx:02}")), label],
+            ));
+        }
+
+        let multi_err = execute_transaction_via(
+            &exchange,
+            &creds,
+            &multi_stmts,
+            false,
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("2. chunk ortasindaki hata transaction'i dusurmeli");
+        assert_eq!(multi_err.code, ErrorCode::SyncDeferred);
+        assert_eq!(
+            exchange.row_count("tx_probe"),
+            0,
+            "coklu chunk'ta hata olustugunda ilk chunk satirlari dahil hicbir sey kalmamali"
+        );
+    }
+
+    #[tokio::test]
+    async fn hrana_wire_commits_in_separate_request_after_verifying_all_statements() {
+        let exchange = MockHranaV2Exchange::new(
+            "CREATE TABLE tx_probe (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL);",
+        );
+        let creds = SyncCredentials {
+            database_url: "libsql://vmarket-test.turso.io".to_string(),
+            auth_token: "test-token".to_string(),
+        };
+
+        let stmts = vec![
+            PipelineStatement::new(
+                "INSERT INTO tx_probe (id, label) VALUES (?, ?)",
+                vec![arg_text("ok-1"), arg_text("bir")],
+            ),
+            PipelineStatement::new(
+                "INSERT INTO tx_probe (id, label) VALUES (?, ?)",
+                vec![arg_text("ok-2"), arg_text("iki")],
+            ),
+        ];
+
+        let results =
+            execute_transaction_via(&exchange, &creds, &stmts, false, CancellationToken::new())
+                .await
+                .expect("basarili transaction commit edilmeli");
+        assert_eq!(results.len(), 2);
+        assert_eq!(exchange.row_count("tx_probe"), 2);
+
+        let log = exchange.requests();
+        assert!(
+            log.len() >= 3,
+            "BEGIN, veri komutlari ve COMMIT ayri isteklerde olmali: {log:?}"
+        );
+        assert_eq!(
+            log.first(),
+            Some(&vec!["BEGIN IMMEDIATE".to_string()]),
+            "BEGIN IMMEDIATE veri komutlarindan once ayri istekte dogrulanmali"
+        );
+        let last_req = log.last().expect("son istek mevcut olmali");
+        assert_eq!(
+            last_req,
+            &vec!["COMMIT".to_string(), "close".to_string()],
+            "COMMIT yalnizca tum komutlar dogrulandiktan sonra ayri istekte gonderilmeli"
+        );
+        for earlier in &log[..log.len() - 1] {
+            assert!(
+                !earlier.iter().any(|sql| sql == "COMMIT"),
+                "COMMIT onceki veri isteklerinin icinde yer almamali: {log:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "Gercek Turso test veritabani icin VMARKET_TURSO_TEST_URL ve VMARKET_TURSO_TEST_TOKEN gerektirir"]
+    async fn turso_live_mid_transaction_error_leaves_zero_rows_on_remote() {
+        let database_url = std::env::var("VMARKET_TURSO_TEST_URL")
+            .expect("VMARKET_TURSO_TEST_URL ortam degiskeni tanimli olmali");
+        let auth_token = std::env::var("VMARKET_TURSO_TEST_TOKEN")
+            .expect("VMARKET_TURSO_TEST_TOKEN ortam degiskeni tanimli olmali");
+
+        let transport = TursoHttpTransport::new().expect("http transport");
+        let creds = SyncCredentials {
+            database_url,
+            auth_token,
+        };
+
+        let table = format!(
+            "_vmarket_tx_rollback_test_{}",
+            ulid::Ulid::new().to_string().to_lowercase()
+        );
+
+        transport
+            .execute_pipeline(
+                &creds,
+                &[PipelineStatement::new(
+                    &format!(
+                        "CREATE TABLE {table} (id TEXT PRIMARY KEY NOT NULL, label TEXT NOT NULL)"
+                    ),
+                    vec![],
+                )],
+                CancellationToken::new(),
+            )
+            .await
+            .expect("test tablosu olusturulamadi");
+
+        let tx_result = transport
+            .execute_transaction(
+                &creds,
+                &[
+                    PipelineStatement::new(
+                        &format!("INSERT INTO {table} (id, label) VALUES (?, ?)"),
+                        vec![arg_text("live-1"), arg_text("before-error")],
+                    ),
+                    PipelineStatement::new(
+                        &format!("INSERT INTO {table} (id, label) VALUES (?, ?)"),
+                        vec![arg_text("live-2"), json!({ "type": "null" })],
+                    ),
+                    PipelineStatement::new(
+                        &format!("INSERT INTO {table} (id, label) VALUES (?, ?)"),
+                        vec![arg_text("live-3"), arg_text("after-error")],
+                    ),
+                ],
+                false,
+                CancellationToken::new(),
+            )
+            .await;
+
+        let count_after_fail_res = transport
+            .execute_pipeline(
+                &creds,
+                &[PipelineStatement::new(
+                    &format!("SELECT COUNT(*) FROM {table}"),
+                    vec![],
+                )],
+                CancellationToken::new(),
+            )
+            .await;
+
+        let ok_tx_result = transport
+            .execute_transaction(
+                &creds,
+                &[
+                    PipelineStatement::new(
+                        &format!("INSERT INTO {table} (id, label) VALUES (?, ?)"),
+                        vec![arg_text("live-ok-1"), arg_text("committed-1")],
+                    ),
+                    PipelineStatement::new(
+                        &format!("INSERT INTO {table} (id, label) VALUES (?, ?)"),
+                        vec![arg_text("live-ok-2"), arg_text("committed-2")],
+                    ),
+                ],
+                false,
+                CancellationToken::new(),
+            )
+            .await;
+
+        let count_after_ok_res = transport
+            .execute_pipeline(
+                &creds,
+                &[PipelineStatement::new(
+                    &format!("SELECT COUNT(*) FROM {table}"),
+                    vec![],
+                )],
+                CancellationToken::new(),
+            )
+            .await;
+
+        let _ = transport
+            .execute_pipeline(
+                &creds,
+                &[PipelineStatement::new(
+                    &format!("DROP TABLE IF EXISTS {table}"),
+                    vec![],
+                )],
+                CancellationToken::new(),
+            )
+            .await;
+
+        let err = tx_result.expect_err("ortadaki NOT NULL hatasi transaction'i dusurmeli");
+        assert_eq!(err.code, ErrorCode::SyncDeferred);
+
+        let fail_rows = count_after_fail_res.expect("count sorgusu basarili olmali");
+        let count_after_fail = fail_rows
+            .first()
+            .and_then(|r| r.rows.first())
+            .and_then(|row| parse_cell_i64(row.first()))
+            .expect("count degeri okunmali");
+        assert_eq!(
+            count_after_fail, 0,
+            "gercek Turso test veritabaninda ortada hata veren transaction hicbir satir birakmamali"
+        );
+
+        let ok_rows = ok_tx_result.expect("basarili transaction ayri COMMIT istegiyle tamamlanmali");
+        assert_eq!(ok_rows.len(), 2);
+
+        let ok_count_rows = count_after_ok_res.expect("commit sonrasi count sorgusu basarili olmali");
+        let count_after_ok = ok_count_rows
+            .first()
+            .and_then(|r| r.rows.first())
+            .and_then(|row| parse_cell_i64(row.first()))
+            .expect("commit sonrasi count degeri okunmali");
+        assert_eq!(
+            count_after_ok, 2,
+            "gercek Turso test veritabaninda ayri COMMIT istegi 2 satiri kalici kaydetmeli"
+        );
     }
 }
