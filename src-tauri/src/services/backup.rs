@@ -44,46 +44,10 @@ impl BackupService {
     }
 
     pub async fn import_json(&self, json_str: &str) -> Result<BackupImportSummary, AppError> {
-        self.import_json_with_mode(json_str, BackupImportMode::Merge)
+        let payload = parse_and_validate_backup_json(json_str)?;
+        self.repo
+            .import_local_backup(payload, BackupImportMode::Merge)
             .await
-    }
-
-    async fn import_json_with_mode(
-        &self,
-        json_str: &str,
-        mode: BackupImportMode,
-    ) -> Result<BackupImportSummary, AppError> {
-        let payload: LocalBackupPayload = serde_json::from_str(json_str).map_err(|err| {
-            AppError::new(
-                ErrorCode::AdapterSchemaDrift,
-                format!("Geçersiz JSON yedek dosyası: {err}"),
-                false,
-            )
-            .with_source("backup")
-        })?;
-
-        if payload.app != LOCAL_BACKUP_APP_NAME {
-            return Err(AppError::new(
-                ErrorCode::AdapterSchemaDrift,
-                "Bu dosya geçerli bir Vmarket yedeği değil",
-                false,
-            )
-            .with_source("backup"));
-        }
-
-        if payload.schema_version != LOCAL_BACKUP_SCHEMA_VERSION {
-            return Err(AppError::new(
-                ErrorCode::AdapterSchemaDrift,
-                format!(
-                    "Desteklenmeyen yedek sürümü: v{} (beklenen: v{})",
-                    payload.schema_version, LOCAL_BACKUP_SCHEMA_VERSION
-                ),
-                false,
-            )
-            .with_source("backup"));
-        }
-
-        self.repo.import_local_backup(payload, mode).await
     }
 
     pub async fn get_settings(&self) -> Result<BackupSettings, AppError> {
@@ -185,7 +149,16 @@ impl BackupService {
             })
         })
         .await?;
-        self.import_json_with_mode(&raw, BackupImportMode::ReplaceBasketAndTemplates)
+        let payload = parse_and_validate_backup_json(&raw)?;
+
+        let has_local_data = !self.repo.list_basket_items(None).await?.is_empty()
+            || !self.repo.list_basket_templates().await?.is_empty();
+        if has_local_data {
+            self.create_snapshot(Some("auto")).await?;
+        }
+
+        self.repo
+            .import_local_backup(payload, BackupImportMode::ReplaceBasketAndTemplates)
             .await
     }
 
@@ -230,6 +203,40 @@ impl BackupService {
 
         self.create_snapshot(Some("auto")).await.map(Some)
     }
+}
+
+fn parse_and_validate_backup_json(json_str: &str) -> Result<LocalBackupPayload, AppError> {
+    let payload: LocalBackupPayload = serde_json::from_str(json_str).map_err(|err| {
+        AppError::new(
+            ErrorCode::AdapterSchemaDrift,
+            format!("Geçersiz JSON yedek dosyası: {err}"),
+            false,
+        )
+        .with_source("backup")
+    })?;
+
+    if payload.app != LOCAL_BACKUP_APP_NAME {
+        return Err(AppError::new(
+            ErrorCode::AdapterSchemaDrift,
+            "Bu dosya geçerli bir Vmarket yedeği değil",
+            false,
+        )
+        .with_source("backup"));
+    }
+
+    if payload.schema_version != LOCAL_BACKUP_SCHEMA_VERSION {
+        return Err(AppError::new(
+            ErrorCode::AdapterSchemaDrift,
+            format!(
+                "Desteklenmeyen yedek sürümü: v{} (beklenen: v{})",
+                payload.schema_version, LOCAL_BACKUP_SCHEMA_VERSION
+            ),
+            false,
+        )
+        .with_source("backup"));
+    }
+
+    Ok(payload)
 }
 
 async fn run_fs_blocking<F, T>(op: F) -> Result<T, AppError>
@@ -757,6 +764,102 @@ mod tests {
         );
         assert!(list_after_3_auto.iter().any(|s| s.id == auto2.id));
         assert!(list_after_3_auto.iter().any(|s| s.id == auto3.id));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn restore_snapshot_creates_pre_restore_safety_snapshot_when_local_data_exists() {
+        let temp_dir = make_temp_dir();
+        let repo = Arc::new(SqliteRepository::open_in_memory().expect("db"));
+        seed_repo(&repo).await;
+
+        let service = BackupService::new(repo.clone(), &temp_dir);
+        let snap = service
+            .create_snapshot(Some("manual"))
+            .await
+            .expect("manual snapshot");
+        assert_eq!(snap.basket_items_count, 1);
+
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        repo.upsert_products(&[Product {
+            product_key: "p-yeni".to_string(),
+            barcode: None,
+            title: "Yeni Urun 1 Adet".to_string(),
+            brand: Some("Test".to_string()),
+            canonical_name: "yeni urun 1 adet".to_string(),
+            canonical_category: Some("Temel".to_string()),
+            unit_type: UnitType::Piece,
+            net_quantity: Some(1.0),
+            pack_count: 1,
+            image_url: None,
+            source_adapter: "marketfiyati".to_string(),
+            first_seen_at: now.clone(),
+            updated_at: now,
+        }])
+        .await
+        .expect("new product");
+        repo.add_basket_item("p-yeni", 1, None)
+            .await
+            .expect("add p-yeni");
+
+        service
+            .restore_snapshot(&snap.id)
+            .await
+            .expect("restore manual snapshot");
+
+        let snapshots = service.list_snapshots().await.expect("list snapshots");
+        let safety_snap = snapshots
+            .iter()
+            .find(|s| s.id != snap.id && s.kind == "auto")
+            .expect("geri yukleme oncesi otomatik guvenlik snapshot'i olusturulmali");
+        assert_eq!(safety_snap.basket_items_count, 2);
+
+        service
+            .restore_snapshot(&safety_snap.id)
+            .await
+            .expect("restore safety snapshot");
+
+        let basket_after_undo = repo.list_basket_items(None).await.expect("basket after undo");
+        assert_eq!(basket_after_undo.len(), 2);
+        assert!(
+            basket_after_undo
+                .iter()
+                .any(|item| item.product.product_key == "p-yeni"),
+            "guvenlik snapshot'i geri yuklendiginde p-yeni eksiksiz geri gelmeli"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn restore_snapshot_does_not_create_safety_snapshot_when_target_file_is_invalid() {
+        let temp_dir = make_temp_dir();
+        let repo = Arc::new(SqliteRepository::open_in_memory().expect("db"));
+        seed_repo(&repo).await;
+
+        let service = BackupService::new(repo.clone(), &temp_dir);
+        std::fs::create_dir_all(&service.backups_dir).expect("backups dir");
+        let invalid_id = "vmarket-snap-20261229-000000-manual.json";
+        std::fs::write(service.backups_dir.join(invalid_id), "{ bozuk json")
+            .expect("write invalid snapshot");
+
+        let result = service.restore_snapshot(invalid_id).await;
+        assert!(
+            result.is_err(),
+            "gecersiz JSON snapshot geri yuklemesi hata donmeli"
+        );
+
+        let snapshots = service.list_snapshots().await.expect("list snapshots");
+        assert!(
+            !snapshots.iter().any(|s| s.kind == "auto"),
+            "bozuk hedef dosya icin gereksiz auto guvenlik snapshot'i olusturulmamali"
+        );
+        assert_eq!(
+            repo.list_basket_items(None).await.expect("basket").len(),
+            1,
+            "mevcut sepet verisi bozulmamali"
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-const SYNC_CONNECT_TIMEOUT_SECS: u64 = 3;
-const SYNC_REQUEST_TIMEOUT_SECS: u64 = 6;
+const SYNC_CONNECT_TIMEOUT_SECS: u64 = 5;
+const SYNC_REQUEST_TIMEOUT_SECS: u64 = 20;
 const MAX_PIPELINE_BATCH: usize = 40;
 const SYNC_CONFIG_FILENAME: &str = "sync_config.json";
 const SYNC_SOURCE_ID: &str = "turso_sync";
