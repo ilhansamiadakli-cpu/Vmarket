@@ -622,6 +622,29 @@ pub struct SyncTombstone {
     pub deleted_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BasketTemplateSyncItem {
+    pub id: String,
+    pub template_id: String,
+    pub product_key: String,
+    pub quantity: u32,
+    pub note: Option<String>,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BasketTemplateSyncRecord {
+    pub id: String,
+    pub name: String,
+    pub sort_order: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub items: Vec<BasketTemplateSyncItem>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncChangeSet {
@@ -629,6 +652,8 @@ pub struct SyncChangeSet {
     pub stores: Vec<Store>,
     pub products: Vec<Product>,
     pub basket_items: Vec<BasketItem>,
+    #[serde(default)]
+    pub basket_templates: Vec<BasketTemplateSyncRecord>,
     pub top_queries: Vec<TopQueryItem>,
     pub optimizer_settings: Option<OptimizerSettings>,
     pub price_history: Vec<PriceHistoryPoint>,
@@ -641,6 +666,7 @@ impl SyncChangeSet {
             + self.stores.len()
             + self.products.len()
             + self.basket_items.len()
+            + self.basket_templates.len()
             + self.top_queries.len()
             + usize::from(self.optimizer_settings.is_some())
             + self.price_history.len()

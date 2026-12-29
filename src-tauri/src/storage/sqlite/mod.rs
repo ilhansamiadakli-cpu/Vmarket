@@ -26,7 +26,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 const SQLITE_IN_CHUNK_SIZE: usize = 500;
-const CURRENT_SCHEMA_VERSION: i64 = 7;
+const CURRENT_SCHEMA_VERSION: i64 = 8;
 
 pub(super) const SCHEMA_0001_SQL: &str = include_str!("../../../migrations/0001_initial_schema.sql");
 pub(super) const SCHEMA_0002_SQL: &str = include_str!("../../../migrations/0002_basket_and_aktuel.sql");
@@ -35,6 +35,7 @@ const SCHEMA_0004_SQL: &str = include_str!("../../../migrations/0004_sync_metada
 const SCHEMA_0005_SQL: &str = include_str!("../../../migrations/0005_sync_revision.sql");
 const SCHEMA_0006_SQL: &str = include_str!("../../../migrations/0006_query_indexes.sql");
 const SCHEMA_0007_SQL: &str = include_str!("../../../migrations/0007_basket_templates.sql");
+pub(super) const SCHEMA_0008_SQL: &str = include_str!("../../../migrations/0008_sync_basket_templates.sql");
 
 #[derive(Clone)]
 pub struct SqliteRepository {
@@ -167,6 +168,7 @@ impl SqliteRepository {
         Self::apply_migration(conn, 5, SCHEMA_0005_SQL)?;
         Self::apply_migration(conn, 6, SCHEMA_0006_SQL)?;
         Self::apply_migration(conn, 7, SCHEMA_0007_SQL)?;
+        Self::apply_migration(conn, 8, SCHEMA_0008_SQL)?;
 
         Ok(())
     }

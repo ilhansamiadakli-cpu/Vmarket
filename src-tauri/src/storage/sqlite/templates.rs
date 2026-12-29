@@ -2,9 +2,25 @@ use super::{map_db_err, now_rfc3339, SqliteRepository};
 use crate::domain::models::{BasketTemplateItemView, BasketTemplateView};
 use crate::domain::normalizer::fold_turkish_ascii;
 use crate::error::{AppError, ErrorCode};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use rusqlite::{params, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use ulid::Ulid;
+
+fn monotonic_next_timestamp(now: &str, previous: Option<&str>) -> String {
+    let Some(prev) = previous else {
+        return now.to_string();
+    };
+    if now > prev {
+        return now.to_string();
+    }
+    DateTime::parse_from_rfc3339(prev)
+        .map(|dt| {
+            (dt.with_timezone(&Utc) + Duration::seconds(1))
+                .to_rfc3339_opts(SecondsFormat::Secs, true)
+        })
+        .unwrap_or_else(|_| now.to_string())
+}
 
 impl SqliteRepository {
     pub(super) async fn list_basket_templates_impl(
@@ -166,6 +182,12 @@ impl SqliteRepository {
                 "INSERT INTO basket_templates (id, name, sort_order, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?4)",
                 params![tpl_id, trimmed, next_sort, now],
+            )
+            .map_err(map_db_err)?;
+
+            tx.execute(
+                "DELETE FROM sync_tombstones WHERE entity_type = 'basket_template' AND entity_id = ?1",
+                params![tpl_id],
             )
             .map_err(map_db_err)?;
 
@@ -447,13 +469,13 @@ impl SqliteRepository {
             )
             .map_err(map_db_err)?;
 
-            let now = now_rfc3339();
+            let next_updated_at = monotonic_next_timestamp(&now_rfc3339(), Some(&tpl.updated_at));
             tx.execute(
                 "UPDATE basket_templates SET updated_at = ?2 WHERE id = ?1",
-                params![template_id, now],
+                params![template_id, next_updated_at],
             )
             .map_err(map_db_err)?;
-            tpl.updated_at = now;
+            tpl.updated_at = next_updated_at;
 
             let mut item_stmt = tx
                 .prepare(
@@ -499,15 +521,24 @@ impl SqliteRepository {
         let product_key = product_key.trim().to_string();
         self.run_blocking(move |conn| {
             let tx = conn.transaction().map_err(map_db_err)?;
+            let prev_updated: Option<String> = tx
+                .query_row(
+                    "SELECT updated_at FROM basket_templates WHERE id = ?1",
+                    params![template_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_db_err)?;
             tx.execute(
                 "DELETE FROM basket_template_items
                  WHERE template_id = ?1 AND product_key = ?2",
                 params![template_id, product_key],
             )
             .map_err(map_db_err)?;
+            let next_updated = monotonic_next_timestamp(&now_rfc3339(), prev_updated.as_deref());
             tx.execute(
                 "UPDATE basket_templates SET updated_at = ?2 WHERE id = ?1",
-                params![template_id, now_rfc3339()],
+                params![template_id, next_updated],
             )
             .map_err(map_db_err)?;
             tx.commit().map_err(map_db_err)?;
@@ -522,11 +553,37 @@ impl SqliteRepository {
     ) -> Result<(), AppError> {
         let template_id = template_id.trim().to_string();
         self.run_blocking(move |conn| {
-            conn.execute(
-                "DELETE FROM basket_templates WHERE id = ?1",
-                params![template_id],
-            )
-            .map_err(map_db_err)?;
+            let tx = conn.transaction().map_err(map_db_err)?;
+            let prev_updated: Option<String> = tx
+                .query_row(
+                    "SELECT updated_at FROM basket_templates WHERE id = ?1",
+                    params![template_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_db_err)?;
+            let deleted = tx
+                .execute(
+                    "DELETE FROM basket_templates WHERE id = ?1",
+                    params![template_id],
+                )
+                .map_err(map_db_err)?;
+            if deleted > 0 {
+                let now = now_rfc3339();
+                let deleted_at = match prev_updated {
+                    Some(prev) if prev > now => prev,
+                    _ => now,
+                };
+                tx.execute(
+                    "INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at)
+                     VALUES ('basket_template', ?1, ?2)
+                     ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+                         deleted_at = MAX(sync_tombstones.deleted_at, excluded.deleted_at)",
+                    params![template_id, deleted_at],
+                )
+                .map_err(map_db_err)?;
+            }
+            tx.commit().map_err(map_db_err)?;
             Ok(())
         })
         .await

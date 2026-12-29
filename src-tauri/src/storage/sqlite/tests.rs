@@ -1523,8 +1523,8 @@
                 .collect();
             assert_eq!(
                 versions,
-                vec![1, 2, 3, 4, 5, 6, 7],
-                "iterasyon {iter}: 1..=7 migration surumleri eksiksiz kayitli olmali"
+                vec![1, 2, 3, 4, 5, 6, 7, 8],
+                "iterasyon {iter}: 1..=8 migration surumleri eksiksiz kayitli olmali"
             );
         }
     }
@@ -1599,4 +1599,64 @@
             leaked_table.is_none(),
             "basarisiz migration icindeki CREATE TABLE rollback ile geri alinmali"
         );
+    }
+
+    #[test]
+    fn migration_0008_preserves_existing_tombstones_and_allows_basket_template_type() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+
+        SqliteRepository::apply_migration(&conn, 1, SCHEMA_0001_SQL).expect("m1");
+        SqliteRepository::apply_migration(&conn, 2, SCHEMA_0002_SQL).expect("m2");
+        SqliteRepository::apply_migration(&conn, 3, SCHEMA_0003_SQL).expect("m3");
+        SqliteRepository::apply_migration(&conn, 4, SCHEMA_0004_SQL).expect("m4");
+        SqliteRepository::apply_migration(&conn, 5, SCHEMA_0005_SQL).expect("m5");
+        SqliteRepository::apply_migration(&conn, 6, SCHEMA_0006_SQL).expect("m6");
+        SqliteRepository::apply_migration(&conn, 7, SCHEMA_0007_SQL).expect("m7");
+
+        let now = now_rfc3339();
+        conn.execute(
+            "INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at)
+             VALUES ('basket_item', 'bi-existing-1', ?1)",
+            params![now],
+        )
+        .expect("insert existing basket_item tombstone");
+
+        // v7 semasinda 'basket_template' CHECK kisiti yuzunden hata vermeli
+        let v7_insert = conn.execute(
+            "INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at)
+             VALUES ('basket_template', 'tpl-check-1', ?1)",
+            params![now],
+        );
+        assert!(
+            v7_insert.is_err(),
+            "v7 semasinda basket_template entity_type CHECK kisitina takilmali"
+        );
+
+        // 0008 migration uygula
+        SqliteRepository::apply_migration(&conn, 8, SCHEMA_0008_SQL).expect("m8");
+
+        // Onceki basket_item tombstone korunmus olmali
+        let preserved: Option<String> = conn
+            .query_row(
+                "SELECT entity_id FROM sync_tombstones
+                 WHERE entity_type = 'basket_item' AND entity_id = 'bi-existing-1'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .expect("query preserved tombstone");
+        assert_eq!(
+            preserved.as_deref(),
+            Some("bi-existing-1"),
+            "0008 migration mevcut sync_tombstones verilerini korumali"
+        );
+
+        // Artik 'basket_template' tombstone eklenebilmeli
+        conn.execute(
+            "INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at)
+             VALUES ('basket_template', 'tpl-allowed-1', ?1)",
+            params![now],
+        )
+        .expect("0008 sonrasi basket_template tombstone eklenebilmeli");
     }

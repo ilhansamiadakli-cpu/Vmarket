@@ -442,6 +442,39 @@ impl SqliteRepository {
                     )
                     .map_err(map_db_err)?;
                 }
+
+                let existing_tpl_ids: Vec<String> = {
+                    let mut stmt = tx
+                        .prepare("SELECT id FROM basket_templates")
+                        .map_err(map_db_err)?;
+                    let rows = stmt
+                        .query_map([], |row| row.get::<_, String>(0))
+                        .map_err(map_db_err)?;
+                    let mut ids = Vec::new();
+                    for row in rows {
+                        ids.push(row.map_err(map_db_err)?);
+                    }
+                    ids
+                };
+                let restored_tpl_ids: HashSet<&str> = payload
+                    .basket_templates
+                    .iter()
+                    .map(|tpl| tpl.id.as_str())
+                    .collect();
+                for id in existing_tpl_ids {
+                    if restored_tpl_ids.contains(id.as_str()) {
+                        continue;
+                    }
+                    tx.execute(
+                        "INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at)
+                         VALUES ('basket_template', ?1, ?2)
+                         ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+                             deleted_at = MAX(sync_tombstones.deleted_at, excluded.deleted_at)",
+                        params![id, restore_now],
+                    )
+                    .map_err(map_db_err)?;
+                }
+
                 tx.execute("DELETE FROM basket_items", [])
                     .map_err(map_db_err)?;
                 tx.execute("DELETE FROM basket_templates", [])
@@ -556,6 +589,43 @@ impl SqliteRepository {
             };
             let mut imported_templates = 0usize;
             for tpl in &payload.basket_templates {
+                let effective_updated_at = if !is_merge {
+                    let tomb_at: Option<String> = tx
+                        .query_row(
+                            "SELECT deleted_at FROM sync_tombstones WHERE entity_type = 'basket_template' AND entity_id = ?1",
+                            params![tpl.id],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(map_db_err)?;
+                    let base_ts = std::cmp::max(restore_now.as_str(), tpl.updated_at.as_str());
+                    advance_past_tombstone(base_ts, tomb_at.as_deref())
+                } else {
+                    let exists_locally = tx
+                        .query_row(
+                            "SELECT 1 FROM basket_templates WHERE id = ?1",
+                            params![tpl.id],
+                            |_| Ok(true),
+                        )
+                        .optional()
+                        .map_err(map_db_err)?
+                        .unwrap_or(false);
+                    if !exists_locally {
+                        let tomb_at: Option<String> = tx
+                            .query_row(
+                                "SELECT deleted_at FROM sync_tombstones WHERE entity_type = 'basket_template' AND entity_id = ?1",
+                                params![tpl.id],
+                                |row| row.get(0),
+                            )
+                            .optional()
+                            .map_err(map_db_err)?;
+                        let base_ts = std::cmp::max(restore_now.as_str(), tpl.updated_at.as_str());
+                        advance_past_tombstone(base_ts, tomb_at.as_deref())
+                    } else {
+                        tpl.updated_at.clone()
+                    }
+                };
+
                 let changed = tx
                     .execute(
                         template_sql,
@@ -564,12 +634,22 @@ impl SqliteRepository {
                             tpl.name,
                             tpl.sort_order,
                             tpl.created_at,
-                            tpl.updated_at
+                            effective_updated_at
                         ],
                     )
                     .map_err(map_db_err)?;
 
                 if !is_merge || changed > 0 {
+                    tx.execute(
+                        "DELETE FROM sync_tombstones WHERE entity_type = 'basket_template' AND entity_id = ?1",
+                        params![tpl.id],
+                    )
+                    .map_err(map_db_err)?;
+                    tx.execute(
+                        "DELETE FROM basket_template_items WHERE template_id = ?1",
+                        params![tpl.id],
+                    )
+                    .map_err(map_db_err)?;
                     for item in &tpl.items {
                         tx.execute(
                             "INSERT INTO basket_template_items (

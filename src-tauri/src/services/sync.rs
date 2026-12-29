@@ -1,7 +1,7 @@
 use crate::domain::models::{
-    BasketItem, LocationProfile, MarketChain, OptimizerSettings, PriceHistoryPoint, Product, Store,
-    SyncChangeSet, SyncConfigInput, SyncReport, SyncStateRecord, SyncStatus, SyncTombstone,
-    TopQueryItem, UnitPriceBasis, UnitType,
+    BasketItem, BasketTemplateSyncItem, BasketTemplateSyncRecord, LocationProfile, MarketChain,
+    OptimizerSettings, PriceHistoryPoint, Product, Store, SyncChangeSet, SyncConfigInput,
+    SyncReport, SyncStateRecord, SyncStatus, SyncTombstone, TopQueryItem, UnitPriceBasis, UnitType,
 };
 use crate::error::{AppError, ErrorCode};
 use crate::storage::StorageRepository;
@@ -11,6 +11,7 @@ use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -737,11 +738,13 @@ impl SyncRemoteTransport for TursoHttpTransport {
     }
 }
 
-const REMOTE_SYNC_TABLES: [&str; 8] = [
+const REMOTE_SYNC_TABLES: [&str; 10] = [
     "location_profiles",
     "products",
     "stores",
     "basket_items",
+    "basket_templates",
+    "basket_template_items",
     "top_queries",
     "optimizer_settings",
     "price_history",
@@ -822,6 +825,30 @@ fn remote_schema_statements() -> Vec<PipelineStatement> {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 server_rev INTEGER NOT NULL DEFAULT 0
+            )",
+            vec![],
+        ),
+        PipelineStatement::new(
+            "CREATE TABLE IF NOT EXISTS basket_templates (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                server_rev INTEGER NOT NULL DEFAULT 0
+            )",
+            vec![],
+        ),
+        PipelineStatement::new(
+            "CREATE TABLE IF NOT EXISTS basket_template_items (
+                id TEXT PRIMARY KEY,
+                template_id TEXT NOT NULL,
+                product_key TEXT NOT NULL,
+                quantity INTEGER NOT NULL DEFAULT 1,
+                note TEXT,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                server_rev INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(template_id, product_key)
             )",
             vec![],
         ),
@@ -1110,6 +1137,69 @@ fn build_push_statements(changes: &SyncChangeSet) -> Vec<PipelineStatement> {
         ));
     }
 
+    for tpl in &changes.basket_templates {
+        stmts.push(PipelineStatement::new(
+            "INSERT INTO basket_templates (
+                id, name, sort_order, created_at, updated_at, server_rev
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5,
+                (SELECT current_rev FROM sync_meta WHERE id = 'default')
+             )
+             ON CONFLICT(id) DO UPDATE SET
+                 name = excluded.name,
+                 sort_order = excluded.sort_order,
+                 updated_at = excluded.updated_at,
+                 server_rev = (SELECT current_rev FROM sync_meta WHERE id = 'default')
+             WHERE excluded.updated_at >= basket_templates.updated_at",
+            vec![
+                arg_text(&tpl.id),
+                arg_text(&tpl.name),
+                arg_int(tpl.sort_order),
+                arg_text(&tpl.created_at),
+                arg_text(&tpl.updated_at),
+            ],
+        ));
+
+        stmts.push(PipelineStatement::new(
+            "DELETE FROM basket_template_items
+             WHERE template_id = ?1
+               AND EXISTS (
+                   SELECT 1 FROM basket_templates
+                   WHERE id = ?1 AND updated_at = ?2
+               )",
+            vec![arg_text(&tpl.id), arg_text(&tpl.updated_at)],
+        ));
+
+        for item in &tpl.items {
+            stmts.push(PipelineStatement::new(
+                "INSERT INTO basket_template_items (
+                    id, template_id, product_key, quantity, note, sort_order, server_rev
+                 )
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6,
+                        (SELECT current_rev FROM sync_meta WHERE id = 'default')
+                 WHERE EXISTS (
+                     SELECT 1 FROM basket_templates
+                     WHERE id = ?2 AND updated_at = ?7
+                 )
+                 ON CONFLICT(template_id, product_key) DO UPDATE SET
+                     id = excluded.id,
+                     quantity = excluded.quantity,
+                     note = excluded.note,
+                     sort_order = excluded.sort_order,
+                     server_rev = (SELECT current_rev FROM sync_meta WHERE id = 'default')",
+                vec![
+                    arg_text(&item.id),
+                    arg_text(&tpl.id),
+                    arg_text(&item.product_key),
+                    arg_int(i64::from(item.quantity.clamp(1, 99))),
+                    arg_opt_text(&item.note),
+                    arg_int(item.sort_order),
+                    arg_text(&tpl.updated_at),
+                ],
+            ));
+        }
+    }
+
     for t in &changes.tombstones {
         stmts.push(PipelineStatement::new(
             "INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at, server_rev)
@@ -1192,6 +1282,21 @@ fn build_pull_statements(last_pulled_rev: i64) -> Vec<PipelineStatement> {
         PipelineStatement::new(
             "SELECT entity_type, entity_id, deleted_at, server_rev
              FROM sync_tombstones WHERE ?1 = 0 OR server_rev > ?1",
+            vec![since_rev.clone()],
+        ),
+        PipelineStatement::new(
+            "SELECT id, name, sort_order, created_at, updated_at, server_rev
+             FROM basket_templates WHERE ?1 = 0 OR server_rev > ?1
+             ORDER BY sort_order ASC, created_at ASC",
+            vec![since_rev.clone()],
+        ),
+        PipelineStatement::new(
+            "SELECT id, template_id, product_key, quantity, note, sort_order, server_rev
+             FROM basket_template_items
+             WHERE template_id IN (
+                 SELECT id FROM basket_templates WHERE ?1 = 0 OR server_rev > ?1
+             )
+             ORDER BY template_id ASC, sort_order ASC, id ASC",
             vec![since_rev],
         ),
         PipelineStatement::new(
@@ -1427,6 +1532,61 @@ fn decode_pull_results(results: &[PipelineQueryResult]) -> (SyncChangeSet, i64) 
     }
 
     if let Some(res) = results.get(8) {
+        for r in &res.rows {
+            if let Some(rev) = parse_cell_i64(r.get(5)) {
+                max_rev = max_rev.max(rev);
+            }
+            if let (Some(id), Some(name), Some(cr), Some(up)) = (
+                parse_cell_text(r.first()),
+                parse_cell_text(r.get(1)),
+                parse_cell_text(r.get(3)),
+                parse_cell_text(r.get(4)),
+            ) {
+                cs.basket_templates.push(BasketTemplateSyncRecord {
+                    id,
+                    name,
+                    sort_order: parse_cell_i64(r.get(2)).unwrap_or(0),
+                    created_at: cr,
+                    updated_at: up,
+                    items: Vec::new(),
+                });
+            }
+        }
+    }
+
+    if let Some(res) = results.get(9) {
+        let mut items_by_tpl: HashMap<String, Vec<BasketTemplateSyncItem>> = HashMap::new();
+        for r in &res.rows {
+            if let Some(rev) = parse_cell_i64(r.get(6)) {
+                max_rev = max_rev.max(rev);
+            }
+            if let (Some(id), Some(tpl_id), Some(pk), Some(qty)) = (
+                parse_cell_text(r.first()),
+                parse_cell_text(r.get(1)),
+                parse_cell_text(r.get(2)),
+                parse_cell_i64(r.get(3)),
+            ) {
+                items_by_tpl
+                    .entry(tpl_id.clone())
+                    .or_default()
+                    .push(BasketTemplateSyncItem {
+                        id,
+                        template_id: tpl_id,
+                        product_key: pk,
+                        quantity: qty.clamp(1, 99) as u32,
+                        note: parse_cell_text(r.get(4)),
+                        sort_order: parse_cell_i64(r.get(5)).unwrap_or(0),
+                    });
+            }
+        }
+        for tpl in &mut cs.basket_templates {
+            if let Some(items) = items_by_tpl.remove(&tpl.id) {
+                tpl.items = items;
+            }
+        }
+    }
+
+    if let Some(res) = results.get(10) {
         if let Some(rev) = res
             .rows
             .first()
@@ -3023,5 +3183,273 @@ mod tests {
             0,
             "yari kalan push uzak veritabaninda hicbir sepet kalemi birakmamali"
         );
+    }
+
+    #[tokio::test]
+    async fn sync_basket_templates_create_edit_item_remove_and_delete_across_devices() {
+        let dir_a = tempdir().expect("dir a");
+        let dir_b = tempdir().expect("dir b");
+        let repo_a = Arc::new(SqliteRepository::open_in_memory().expect("db a"));
+        let repo_b = Arc::new(SqliteRepository::open_in_memory().expect("db b"));
+        let remote = Arc::new(InMemoryRemoteTransport::new());
+
+        let svc_a = configured_service(repo_a.clone(), dir_a.path(), remote.clone()).await;
+        let svc_b = configured_service(repo_b.clone(), dir_b.path(), remote.clone()).await;
+
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        repo_a
+            .upsert_products(&[
+                Product {
+                    product_key: "p-tpl-1".to_string(),
+                    barcode: None,
+                    title: "Sütaş Tam Yağlı Süt 1 L".to_string(),
+                    brand: Some("Sütaş".to_string()),
+                    canonical_name: fold_turkish_ascii("Sütaş Tam Yağlı Süt 1 L"),
+                    canonical_category: Some("Süt".to_string()),
+                    unit_type: UnitType::Milliliter,
+                    net_quantity: Some(1000.0),
+                    pack_count: 1,
+                    image_url: None,
+                    source_adapter: "marketfiyati".to_string(),
+                    first_seen_at: now.clone(),
+                    updated_at: now.clone(),
+                },
+                Product {
+                    product_key: "p-tpl-2".to_string(),
+                    barcode: None,
+                    title: "Teksüt Kaşar Peyniri 700 g".to_string(),
+                    brand: Some("Teksüt".to_string()),
+                    canonical_name: fold_turkish_ascii("Teksüt Kaşar Peyniri 700 g"),
+                    canonical_category: Some("Peynir".to_string()),
+                    unit_type: UnitType::Gram,
+                    net_quantity: Some(700.0),
+                    pack_count: 1,
+                    image_url: None,
+                    source_adapter: "marketfiyati".to_string(),
+                    first_seen_at: now.clone(),
+                    updated_at: now,
+                },
+            ])
+            .await
+            .expect("products");
+
+        repo_a
+            .add_basket_item("p-tpl-1", 2, Some("Günlük"))
+            .await
+            .expect("add p1");
+        repo_a
+            .add_basket_item("p-tpl-2", 1, None)
+            .await
+            .expect("add p2");
+
+        // 1. Cihaz A iki urunlu sablon olusturur ve senkronlar -> Cihaz B eksiksiz almali
+        let tpl = repo_a
+            .save_basket_as_template("Haftalık Temel", None)
+            .await
+            .expect("save template");
+        assert_eq!(tpl.items.len(), 2);
+
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync create");
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync create");
+
+        let b_templates = repo_b
+            .list_basket_templates()
+            .await
+            .expect("b templates after create");
+        assert_eq!(
+            b_templates.len(),
+            1,
+            "Cihaz B senkronlanan sepet sablonunu almali"
+        );
+        assert_eq!(b_templates[0].id, tpl.id);
+        assert_eq!(b_templates[0].name, "Haftalık Temel");
+        assert_eq!(b_templates[0].items.len(), 2);
+
+        // 2. Cihaz A p-tpl-2 urununu sablondan cikarir ve senkronlar -> Cihaz B'de yalnizca p-tpl-1 kalmali
+        repo_a
+            .remove_template_item(&tpl.id, "p-tpl-2")
+            .await
+            .expect("remove p2 from template");
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync item remove");
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync item remove");
+
+        let b_after_rm = repo_b
+            .list_basket_templates()
+            .await
+            .expect("b templates after item remove");
+        assert_eq!(b_after_rm.len(), 1);
+        assert_eq!(
+            b_after_rm[0].items.len(),
+            1,
+            "sablondan cikarilan urun Cihaz B'den de kalkmali"
+        );
+        assert_eq!(b_after_rm[0].items[0].product_key, "p-tpl-1");
+
+        // 3. Cihaz A sablonu siler ve senkronlar -> Cihaz B'den de silinmeli
+        repo_a
+            .delete_basket_template(&tpl.id)
+            .await
+            .expect("delete template");
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync delete");
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync delete");
+
+        let b_after_del = repo_b
+            .list_basket_templates()
+            .await
+            .expect("b templates after delete");
+        assert!(
+            b_after_del.is_empty(),
+            "silinen sablon Cihaz B'den de silinmeli"
+        );
+    }
+
+    #[tokio::test]
+    async fn restored_deleted_basket_template_syncs_to_peer_and_survives_remote_tombstone() {
+        use crate::services::backup::BackupService;
+
+        let dir_a = tempdir().expect("dir a");
+        let dir_b = tempdir().expect("dir b");
+        let dir_c = tempdir().expect("dir c");
+        let repo_a = Arc::new(SqliteRepository::open_in_memory().expect("db a"));
+        let repo_b = Arc::new(SqliteRepository::open_in_memory().expect("db b"));
+        let repo_c = Arc::new(SqliteRepository::open_in_memory().expect("db c"));
+        let remote = Arc::new(InMemoryRemoteTransport::new());
+
+        let svc_a = configured_service(repo_a.clone(), dir_a.path(), remote.clone()).await;
+        let svc_b = configured_service(repo_b.clone(), dir_b.path(), remote.clone()).await;
+        let svc_c = configured_service(repo_c.clone(), dir_c.path(), remote.clone()).await;
+        let backup_a = BackupService::new(repo_a.clone(), dir_a.path());
+
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+        repo_a
+            .upsert_products(&[Product {
+                product_key: "p-tpl-restore".to_string(),
+                barcode: None,
+                title: "Çaykur Rize Turist Çayı 1 Kg".to_string(),
+                brand: Some("Çaykur".to_string()),
+                canonical_name: fold_turkish_ascii("Çaykur Rize Turist Çayı 1 Kg"),
+                canonical_category: Some("Çay".to_string()),
+                unit_type: UnitType::Gram,
+                net_quantity: Some(1000.0),
+                pack_count: 1,
+                image_url: None,
+                source_adapter: "marketfiyati".to_string(),
+                first_seen_at: now.clone(),
+                updated_at: now,
+            }])
+            .await
+            .expect("product");
+        repo_a
+            .add_basket_item("p-tpl-restore", 1, Some("Klasik"))
+            .await
+            .expect("basket item");
+
+        let tpl = repo_a
+            .save_basket_as_template("Kahvaltılık", None)
+            .await
+            .expect("save template");
+
+        // Manuel snapshot al ve Cihaz B ile senkronla
+        let snap = backup_a
+            .create_snapshot(Some("manual"))
+            .await
+            .expect("create manual snapshot");
+
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync 1");
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync 1");
+        let b_initial = repo_b.list_basket_templates().await.expect("b initial");
+        assert_eq!(b_initial.len(), 1, "Cihaz B baslangic sablonunu almali");
+        assert_eq!(b_initial[0].id, tpl.id);
+
+        // Cihaz A sablonu siler ve iki cihaz senkronlar
+        repo_a
+            .delete_basket_template(&tpl.id)
+            .await
+            .expect("delete template");
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync after delete");
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync after delete");
+        assert!(
+            repo_b
+                .list_basket_templates()
+                .await
+                .expect("b empty after delete")
+                .is_empty(),
+            "sablon silme Cihaz B'ye yayilmali"
+        );
+
+        // Cihaz A snapshot'i geri yukler ve iki cihaz tekrar senkronlar
+        backup_a
+            .restore_snapshot(&snap.id)
+            .await
+            .expect("restore snapshot");
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync after restore");
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync after restore");
+
+        let b_restored = repo_b.list_basket_templates().await.expect("b restored");
+        assert_eq!(
+            b_restored.len(),
+            1,
+            "Cihaz B geri yuklenen sablonu almali"
+        );
+        assert_eq!(b_restored[0].id, tpl.id);
+        assert_eq!(b_restored[0].items.len(), 1);
+
+        // Temiz Cihaz C last_pulled_rev = 0 ile cektiginde uzak tombstone geri yuklenen sablonu silmemeli
+        assert_eq!(
+            repo_c
+                .get_sync_state()
+                .await
+                .expect("c state")
+                .last_pulled_rev,
+            0
+        );
+        svc_c
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("c full sync");
+        let c_templates = repo_c.list_basket_templates().await.expect("c templates");
+        assert_eq!(
+            c_templates.len(),
+            1,
+            "temiz Cihaz C cektiginde uzak tombstone geri yuklenen sablonu silmemeli"
+        );
+        assert_eq!(c_templates[0].id, tpl.id);
+        assert_eq!(c_templates[0].items.len(), 1);
     }
 }

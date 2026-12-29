@@ -3,12 +3,13 @@ use super::{
     row_to_product, SqliteRepository,
 };
 use crate::domain::models::{
-    MarketChain, OptimizerSettings, PriceHistoryPoint, Store, SyncChangeSet, SyncStateRecord,
-    SyncTombstone, TopQueryItem, UnitPriceBasis,
+    BasketTemplateSyncItem, BasketTemplateSyncRecord, MarketChain, OptimizerSettings,
+    PriceHistoryPoint, Store, SyncChangeSet, SyncStateRecord, SyncTombstone, TopQueryItem,
+    UnitPriceBasis,
 };
 use crate::error::AppError;
 use rusqlite::{params, OptionalExtension};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 impl SqliteRepository {
     pub(super) async fn get_sync_state_impl(&self) -> Result<SyncStateRecord, AppError> {
@@ -116,6 +117,73 @@ impl SqliteRepository {
                     let item = row.map_err(map_db_err)?;
                     needed_products.insert(item.product_key.clone());
                     changes.basket_items.push(item);
+                }
+            }
+
+            // 2b. Sepet sablonlari ve alt kalemleri (sablon duzeyinde snapshot)
+            {
+                let mut tpl_stmt = conn
+                    .prepare(
+                        "SELECT id, name, sort_order, created_at, updated_at
+                         FROM basket_templates
+                         WHERE ?1 = '' OR updated_at >= ?1
+                         ORDER BY updated_at ASC, id ASC",
+                    )
+                    .map_err(map_db_err)?;
+                let tpl_rows = tpl_stmt
+                    .query_map(params![since], |row| {
+                        Ok(BasketTemplateSyncRecord {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            sort_order: row.get(2)?,
+                            created_at: row.get(3)?,
+                            updated_at: row.get(4)?,
+                            items: Vec::new(),
+                        })
+                    })
+                    .map_err(map_db_err)?;
+                for row in tpl_rows {
+                    changes.basket_templates.push(row.map_err(map_db_err)?);
+                }
+
+                if !changes.basket_templates.is_empty() {
+                    let mut items_by_tpl: HashMap<String, Vec<BasketTemplateSyncItem>> =
+                        HashMap::new();
+                    let mut item_stmt = conn
+                        .prepare(
+                            "SELECT id, template_id, product_key, quantity, note, sort_order
+                             FROM basket_template_items
+                             ORDER BY template_id ASC, sort_order ASC, id ASC",
+                        )
+                        .map_err(map_db_err)?;
+                    let item_rows = item_stmt
+                        .query_map([], |row| {
+                            Ok(BasketTemplateSyncItem {
+                                id: row.get(0)?,
+                                template_id: row.get(1)?,
+                                product_key: row.get(2)?,
+                                quantity: row.get::<_, i64>(3)?.clamp(1, 99) as u32,
+                                note: row.get(4)?,
+                                sort_order: row.get(5)?,
+                            })
+                        })
+                        .map_err(map_db_err)?;
+                    for row in item_rows {
+                        let item = row.map_err(map_db_err)?;
+                        items_by_tpl
+                            .entry(item.template_id.clone())
+                            .or_default()
+                            .push(item);
+                    }
+
+                    for tpl in &mut changes.basket_templates {
+                        if let Some(items) = items_by_tpl.remove(&tpl.id) {
+                            for item in &items {
+                                needed_products.insert(item.product_key.clone());
+                            }
+                            tpl.items = items;
+                        }
+                    }
                 }
             }
 
@@ -599,6 +667,97 @@ impl SqliteRepository {
                 }
             }
 
+            // 4b. Basket templates (sablon duzeyinde LWW snapshot + alt kalem yenileme)
+            for tpl in &changes.basket_templates {
+                let tomb_at: Option<String> = tx
+                    .query_row(
+                        "SELECT deleted_at FROM sync_tombstones WHERE entity_type = 'basket_template' AND entity_id = ?1",
+                        params![tpl.id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(map_db_err)?;
+                if tomb_at.as_deref().is_some_and(|d| d > tpl.updated_at.as_str()) {
+                    continue;
+                }
+
+                let existing_updated: Option<String> = tx
+                    .query_row(
+                        "SELECT updated_at FROM basket_templates WHERE id = ?1",
+                        params![tpl.id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(map_db_err)?;
+                if existing_updated
+                    .as_deref()
+                    .is_some_and(|u| u > tpl.updated_at.as_str())
+                {
+                    continue;
+                }
+
+                let rows = tx
+                    .execute(
+                        "INSERT INTO basket_templates (
+                            id, name, sort_order, created_at, updated_at
+                         ) VALUES (?1, ?2, ?3, ?4, ?5)
+                         ON CONFLICT(id) DO UPDATE SET
+                             name = excluded.name,
+                             sort_order = excluded.sort_order,
+                             updated_at = excluded.updated_at
+                         WHERE excluded.updated_at >= basket_templates.updated_at",
+                        params![
+                            tpl.id,
+                            tpl.name,
+                            tpl.sort_order,
+                            tpl.created_at,
+                            tpl.updated_at
+                        ],
+                    )
+                    .map_err(map_db_err)?;
+                applied += rows;
+
+                tx.execute(
+                    "DELETE FROM basket_template_items WHERE template_id = ?1",
+                    params![tpl.id],
+                )
+                .map_err(map_db_err)?;
+
+                for item in &tpl.items {
+                    let prod_exists: Option<String> = tx
+                        .query_row(
+                            "SELECT product_key FROM products WHERE product_key = ?1",
+                            params![item.product_key],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(map_db_err)?;
+                    if prod_exists.is_none() {
+                        continue;
+                    }
+                    let item_rows = tx
+                        .execute(
+                            "INSERT INTO basket_template_items (
+                                id, template_id, product_key, quantity, note, sort_order
+                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                             ON CONFLICT(template_id, product_key) DO UPDATE SET
+                                 quantity = excluded.quantity,
+                                 note = excluded.note,
+                                 sort_order = excluded.sort_order",
+                            params![
+                                item.id,
+                                tpl.id,
+                                item.product_key,
+                                i64::from(item.quantity.clamp(1, 99)),
+                                item.note,
+                                item.sort_order
+                            ],
+                        )
+                        .map_err(map_db_err)?;
+                    applied += item_rows;
+                }
+            }
+
             // 5. Top queries (yalnizca gercek urunler)
             for tq in &changes.top_queries {
                 let Some(pk) = tq.canonical_product_key.as_deref() else {
@@ -802,6 +961,15 @@ impl SqliteRepository {
                         let del = tx
                             .execute(
                                 "DELETE FROM basket_items WHERE id = ?1 AND updated_at <= ?2",
+                                params![t.entity_id, t.deleted_at],
+                            )
+                            .map_err(map_db_err)?;
+                        applied += del;
+                    }
+                    "basket_template" => {
+                        let del = tx
+                            .execute(
+                                "DELETE FROM basket_templates WHERE id = ?1 AND updated_at <= ?2",
                                 params![t.entity_id, t.deleted_at],
                             )
                             .map_err(map_db_err)?;
