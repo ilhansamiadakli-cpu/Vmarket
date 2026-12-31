@@ -9,6 +9,7 @@ import type {
   UpdateBasketItemInput,
 } from "../../core";
 import { IconCheck, IconChevronLeft, IconMinus, IconPlus } from "./Icons";
+import { ProductImage } from "./ProductImage";
 
 interface ProductDetailPanelProps {
   item: ProductWithOffers | null;
@@ -154,17 +155,12 @@ export function ProductDetailPanel({
 
       <header className="detail-header">
         <div className="detail-thumb">
-          {product.imageUrl ? (
-            <img
-              src={product.imageUrl}
-              alt={product.title}
-              referrerPolicy="no-referrer"
-            />
-          ) : (
-            <span className="product-monogram" aria-hidden="true">
-              {(product.brand ?? product.title).slice(0, 2).toUpperCase()}
-            </span>
-          )}
+          <ProductImage
+            src={product.imageUrl}
+            alt={product.title}
+            monogramSource={product.brand ?? product.title}
+            loading="eager"
+          />
         </div>
         <div className="detail-head-copy">
           <h2 className="detail-title">{product.title}</h2>

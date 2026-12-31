@@ -22,6 +22,7 @@ import {
   IconRefresh,
   IconSearch,
 } from "./Icons";
+import { ProductImage } from "./ProductImage";
 
 interface AktuelViewProps {
   deals: AktuelDeal[];
@@ -522,18 +523,12 @@ export function AktuelView({
 
                   <div className="aktuel-card-body">
                     <div className="aktuel-card-thumb">
-                      {deal.imageUrl ? (
-                        <img
-                          src={deal.imageUrl}
-                          alt={deal.title}
-                          loading="lazy"
-                          referrerPolicy="no-referrer"
-                        />
-                      ) : (
-                        <span className="product-monogram" aria-hidden="true">
-                          {(deal.brand ?? deal.title).slice(0, 2).toUpperCase()}
-                        </span>
-                      )}
+                      <ProductImage
+                        src={deal.imageUrl}
+                        alt={deal.title}
+                        monogramSource={deal.brand ?? deal.title}
+                        loading="lazy"
+                      />
                     </div>
 
                     <div className="aktuel-card-copy">

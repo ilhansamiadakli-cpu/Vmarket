@@ -1,6 +1,7 @@
 import { CHAIN_LABELS, formatPriceTry, formatUnitPrice } from "../../core";
 import type { ProductWithOffers } from "../../core";
 import { IconMinus, IconPlus } from "./Icons";
+import { ProductImage } from "./ProductImage";
 
 interface ProductListProps {
   products: ProductWithOffers[];
@@ -71,18 +72,12 @@ export function ProductList({
                 onClick={() => onSelect(product.productKey)}
               >
                 <div className="product-thumb">
-                  {product.imageUrl ? (
-                    <img
-                      src={product.imageUrl}
-                      alt={product.title}
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                    />
-                  ) : (
-                    <span className="product-monogram" aria-hidden="true">
-                      {(product.brand ?? product.title).slice(0, 2).toUpperCase()}
-                    </span>
-                  )}
+                  <ProductImage
+                    src={product.imageUrl}
+                    alt={product.title}
+                    monogramSource={product.brand ?? product.title}
+                    loading="lazy"
+                  />
                 </div>
 
                 <div className="product-main">

@@ -19,7 +19,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: https://cdn.marketfiyati.org.tr; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; img-src 'self' data: https://cdn.marketfiyati.org.tr https://*.bim.com.tr https://*.migrosone.com https://*.ceptesok.com https://*.sokmarket.com.tr; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {

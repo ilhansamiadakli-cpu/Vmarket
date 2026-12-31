@@ -449,10 +449,19 @@ pub fn parse_bim_aktuel_page(
 
         let image_url = image_selector()
             .and_then(|sel| card.select(sel).next())
-            .and_then(|img| img.value().attr("src"))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+            .and_then(|img| {
+                img.value()
+                    .attr("src")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        img.value()
+                            .attr("data-src")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
+            })
+            .and_then(normalize_bim_image_url);
 
         let external_ref = detail_link_selector()
             .and_then(|sel| card.select(sel).next())
@@ -508,6 +517,26 @@ pub fn parse_bim_aktuel_page(
     }
 
     Ok(batch)
+}
+
+fn normalize_bim_image_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("https://") {
+        return Some(trimmed.to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix("http://") {
+        return Some(format!("https://{rest}"));
+    }
+    if let Some(rest) = trimmed.strip_prefix("//") {
+        return Some(format!("https://{rest}"));
+    }
+    if trimmed.starts_with('/') {
+        return Some(format!("https://www.bim.com.tr{trimmed}"));
+    }
+    None
 }
 
 #[async_trait]
