@@ -100,6 +100,11 @@ impl AktuelService {
                     })
                     .await;
             } else {
+                tracing::warn!(
+                    source = source_id,
+                    error_code = ?last_error_code,
+                    "Aktuel adaptoru basarisiz, kisa yeniden deneme beklemesi ayarlandi"
+                );
                 let _ = self
                     .repo
                     .put_aktuel_sync_state(&AktuelSyncState {

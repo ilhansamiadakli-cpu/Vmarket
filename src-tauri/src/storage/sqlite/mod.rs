@@ -215,10 +215,16 @@ impl SqliteRepository {
             )
             .map_err(map_db_err)?;
             conn.execute_batch("COMMIT").map_err(map_db_err)?;
+            tracing::info!(version, "SQLite migration uygulandi");
             Ok(())
         })();
         if let Err(err) = outcome {
             let _ = conn.execute_batch("ROLLBACK");
+            tracing::error!(
+                version,
+                error = %err.message,
+                "SQLite migration basarisiz, rollback yapildi"
+            );
             return Err(err);
         }
 

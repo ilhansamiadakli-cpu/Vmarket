@@ -545,6 +545,7 @@ async fn best_effort_rollback_via<E: HranaPipelineExchange + ?Sized>(
     auth_header: &str,
     baton: &str,
 ) {
+    tracing::warn!("Turso transaction hatasi sonrasi ROLLBACK gonderiliyor");
     let body = build_rollback_request_body(baton);
     exchange.post_rollback_json(endpoint, auth_header, &body).await;
 }
@@ -1928,6 +1929,12 @@ impl SyncService {
                 state.last_error_code = None;
                 state.last_error_message = None;
                 self.repo.put_sync_state(&state).await?;
+                tracing::info!(
+                    pushed_rows,
+                    pulled_rows,
+                    remote_rev = next_pulled_rev,
+                    "Turso senkronizasyonu tamamlandi"
+                );
                 Ok(SyncReport {
                     pushed_rows,
                     pulled_rows,
@@ -1937,6 +1944,12 @@ impl SyncService {
             }
             Err(err) => {
                 let safe_msg = redact_token_if_present(&err.message, &creds.auth_token);
+                tracing::warn!(
+                    code = "SYNC_DEFERRED",
+                    retryable = err.retryable,
+                    error = %safe_msg,
+                    "Turso senkronizasyonu ertelendi"
+                );
                 state.last_error_code = Some("SYNC_DEFERRED".to_string());
                 state.last_error_message = Some(safe_msg.clone());
                 let _ = self.repo.put_sync_state(&state).await;

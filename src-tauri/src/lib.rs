@@ -1,6 +1,7 @@
 pub mod adapters;
 pub mod domain;
 pub mod error;
+pub mod logging;
 pub mod services;
 pub mod storage;
 
@@ -478,6 +479,11 @@ pub fn run() {
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&app_data_dir)?;
+            logging::init_logging(Some(&app_data_dir));
+            tracing::info!(
+                version = env!("CARGO_PKG_VERSION"),
+                "Vmarket cekirdek baslatiliyor"
+            );
             let db_path = app_data_dir.join("vmarket.db");
 
             let repo: Arc<dyn StorageRepository> = Arc::new(

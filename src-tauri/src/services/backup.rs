@@ -119,7 +119,7 @@ impl BackupService {
             let settings = read_settings_sync(&prefs_path).unwrap_or_default();
             prune_old_snapshots_sync(&backups_dir, settings.max_snapshots)?;
 
-            Ok(BackupSnapshotMeta {
+            let meta = BackupSnapshotMeta {
                 id,
                 created_at: payload.exported_at,
                 kind: normalized_kind.to_string(),
@@ -127,7 +127,15 @@ impl BackupService {
                 basket_items_count: payload.basket_items.len(),
                 templates_count: payload.basket_templates.len(),
                 size_bytes,
-            })
+            };
+            tracing::info!(
+                snapshot_id = %meta.id,
+                kind = %meta.kind,
+                basket_items = meta.basket_items_count,
+                templates = meta.templates_count,
+                "Yerel yedek snapshot olusturuldu"
+            );
+            Ok(meta)
         })
         .await
     }
@@ -157,9 +165,17 @@ impl BackupService {
             self.create_snapshot(Some("auto")).await?;
         }
 
-        self.repo
+        let summary = self
+            .repo
             .import_local_backup(payload, BackupImportMode::ReplaceBasketAndTemplates)
-            .await
+            .await?;
+        tracing::info!(
+            snapshot_id = snapshot_id.trim(),
+            basket_items = summary.basket_items,
+            templates = summary.templates,
+            "Yerel yedek snapshot geri yuklendi"
+        );
+        Ok(summary)
     }
 
     pub async fn delete_snapshot(&self, snapshot_id: &str) -> Result<(), AppError> {
