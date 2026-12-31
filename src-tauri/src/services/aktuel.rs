@@ -15,6 +15,14 @@ pub const AKTUEL_CACHE_TTL_HOURS: i64 = 6;
 pub const AKTUEL_RETRY_COOLDOWN_MINS: i64 = 10;
 const MAX_BADGES_PER_PRODUCT: usize = 2;
 
+pub fn aktuel_synthetic_product_key(chain: MarketChain, external_ref: &str) -> String {
+    let slug_ref = fold_turkish_ascii(external_ref)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-");
+    format!("aktuel:{}:{}", chain.as_db_str(), slug_ref)
+}
+
 pub struct AktuelService {
     repo: Arc<dyn StorageRepository>,
     adapters: Vec<Arc<dyn AktuelSourceAdapter>>,
@@ -273,11 +281,7 @@ impl AktuelService {
             return Ok(matched_key);
         }
 
-        let slug_ref = fold_turkish_ascii(&deal.external_ref)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join("-");
-        let product_key = format!("aktuel:{}:{}", deal.chain.as_db_str(), slug_ref);
+        let product_key = aktuel_synthetic_product_key(deal.chain, &deal.external_ref);
         let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
 
         let synthetic = Product {

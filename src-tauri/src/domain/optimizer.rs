@@ -82,22 +82,58 @@ fn normalize_tr_stem(token: &str) -> String {
     token.to_string()
 }
 
-fn shares_subtype_keyword(target: &HashSet<String>, candidate: &HashSet<String>, category_tokens: &HashSet<String>) -> bool {
-    // Genel kategori kelimesi disindaki (or. "peynir" disindaki "kasar") ayirt edici kelimelere bak.
-    let target_specific: HashSet<&String> = target
-        .iter()
-        .filter(|t| !category_tokens.contains(*t))
-        .collect();
-    let cand_specific: HashSet<&String> = candidate
-        .iter()
-        .filter(|t| !category_tokens.contains(*t))
-        .collect();
+/// Gunluk alisveriste birbirinin yerine gecmesi dogal olan alt-tip esdeger gruplari.
+const SUBTYPE_EQUIVALENT_GROUPS: &[&[&str]] = &[
+    &["kasar", "tost"],
+    &["aycicek", "cicek"],
+    &["toz", "kristal"],
+    &["pilavlik", "baldo", "osmancik"],
+];
 
-    if target_specific.is_empty() || cand_specific.is_empty() {
-        return target.iter().any(|t| candidate.contains(t));
+fn specific_subtype_tokens<'a>(
+    tokens: &'a HashSet<String>,
+    category_tokens: &HashSet<String>,
+) -> HashSet<&'a String> {
+    tokens
+        .iter()
+        .filter(|t| !category_tokens.contains(*t))
+        .collect()
+}
+
+fn expand_subtype_tokens(tokens: &HashSet<&String>) -> HashSet<String> {
+    let mut expanded: HashSet<String> = tokens.iter().map(|s| (*s).clone()).collect();
+    for group in SUBTYPE_EQUIVALENT_GROUPS {
+        if tokens.iter().any(|t| group.contains(&t.as_str())) {
+            for &member in *group {
+                expanded.insert(member.to_string());
+            }
+        }
+    }
+    expanded
+}
+
+fn shares_subtype_keyword(
+    target: &HashSet<String>,
+    candidate: &HashSet<String>,
+    category_tokens: &HashSet<String>,
+) -> bool {
+    // Genel kategori kelimesi disindaki (or. "peynir" disindaki "kasar") ayirt edici kelimelere bak.
+    let target_specific = specific_subtype_tokens(target, category_tokens);
+    let cand_specific = specific_subtype_tokens(candidate, category_tokens);
+
+    if target_specific.is_empty() {
+        // Hedef urun alt-tipsiz/genel ise (or. "Sut 1 L"), alt-tipsiz adaylar veya
+        // ayni kategori cekirdek kelimesini paylasan adaylar uyumludur.
+        return cand_specific.is_empty() || target.iter().any(|t| candidate.contains(t));
     }
 
-    target_specific.iter().any(|t| cand_specific.contains(t))
+    if cand_specific.is_empty() {
+        return false;
+    }
+
+    let target_expanded = expand_subtype_tokens(&target_specific);
+    let cand_expanded = expand_subtype_tokens(&cand_specific);
+    target_expanded.iter().any(|t| cand_expanded.contains(t))
 }
 
 fn category_stems(category: Option<&str>) -> HashSet<String> {
@@ -310,17 +346,38 @@ fn match_item_in_chain(
         return None;
     }
 
-    // Alt-tip koruma: once cekirdek kelime ortusen adaylari (or. kasar vs lor) sec.
+    // Alt-tip koruma:
+    // - Hedef urunun ayirt edici alt-tipi varsa (or. Kasar), yalnizca uyumlu alt-tipler
+    //   (or. Kasar / Tost) kabul edilir; yoksa Lor gibi alakasiz urunlere fallback YAPILMAZ.
+    // - Hedef urun alt-tipsiz/genel ise (or. Sut 1 L), once alt-tipsiz adaylar tercih edilir.
+    let target_specific = specific_subtype_tokens(&target_keywords, &target_cat_stems);
     let subtype_matches: Vec<&ChainProductEntry<'_>> = candidates
         .iter()
         .copied()
         .filter(|entry| shares_subtype_keyword(&target_keywords, &entry.keywords, &target_cat_stems))
         .collect();
 
-    let pool = if subtype_matches.is_empty() {
-        &candidates
+    let generic_plain_matches: Vec<&ChainProductEntry<'_>> = if target_specific.is_empty() {
+        subtype_matches
+            .iter()
+            .copied()
+            .filter(|entry| specific_subtype_tokens(&entry.keywords, &target_cat_stems).is_empty())
+            .collect()
     } else {
+        Vec::new()
+    };
+
+    let pool: &[&ChainProductEntry<'_>] = if !target_specific.is_empty() {
+        if subtype_matches.is_empty() {
+            return None;
+        }
         &subtype_matches
+    } else if !generic_plain_matches.is_empty() {
+        &generic_plain_matches
+    } else if !subtype_matches.is_empty() {
+        &subtype_matches
+    } else {
+        &candidates
     };
 
     let best_sub = pool.iter().copied().min_by(|a, b| {
@@ -1310,5 +1367,183 @@ mod tests {
             !res.recommendation_reason.contains("2 market öneriliyor"),
             "3 marketli planda sabit '2 market' metni kalmamali"
         );
+    }
+
+    #[test]
+    fn subtype_guard_rejects_unrelated_lor_when_chain_has_no_kasar() {
+        let target = mk_product(
+            "t-kasar",
+            "Sütaş Kaşar Peyniri 500 Gr",
+            "Sütaş",
+            "Peynir",
+            UnitType::Gram,
+            500.0,
+        );
+        let lor = mk_product(
+            "c-lor",
+            "Ekici Lor Peyniri 500 Gr",
+            "Ekici",
+            "Peynir",
+            UnitType::Gram,
+            500.0,
+        );
+        let beyaz = mk_product(
+            "c-beyaz",
+            "İçim Beyaz Peynir 500 Gr",
+            "İçim",
+            "Peynir",
+            UnitType::Gram,
+            500.0,
+        );
+        let basket = vec![mk_basket_item("b1", target, 1, false)];
+        let catalog = vec![
+            ProductWithOffers {
+                product: lor,
+                offers: vec![mk_offer(MarketChain::A101, "a1", 90.0, UnitType::Gram, 500.0)],
+                aktuel_badges: Vec::new(),
+            },
+            ProductWithOffers {
+                product: beyaz,
+                offers: vec![mk_offer(MarketChain::A101, "a1", 180.0, UnitType::Gram, 500.0)],
+                aktuel_badges: Vec::new(),
+            },
+        ];
+
+        let res = optimize_basket_pure(
+            "p",
+            &basket,
+            &catalog,
+            &[MarketChain::A101],
+            &mk_settings(2, 50.0),
+        );
+        assert!(
+            res.best_single_store.is_none(),
+            "zincirde Kasar yokken Lor veya Beyaz Peynir muadil olarak secilmemeli"
+        );
+        assert!(
+            res.warnings
+                .iter()
+                .any(|w| w.code == ErrorCode::OptPartialStock),
+            "uyumsuz alt-tipler elendiginde urun eksik olarak raporlanmali"
+        );
+    }
+
+    #[test]
+    fn subtype_guard_allows_tost_peyniri_for_kasar_and_generic_milk_substitutes() {
+        // 1. Kasar <-> Tost Peyniri esdeger muadil
+        let target_kasar = mk_product(
+            "t-kasar",
+            "Sütaş Kaşar Peyniri 700 Gr",
+            "Sütaş",
+            "Peynir",
+            UnitType::Gram,
+            700.0,
+        );
+        let tost_sub = mk_product(
+            "c-tost",
+            "Teksüt Tost Peyniri 700 Gr",
+            "Teksüt",
+            "Peynir",
+            UnitType::Gram,
+            700.0,
+        );
+        let lor_only = mk_product(
+            "c-lor",
+            "Ekici Lor Peyniri 700 Gr",
+            "Ekici",
+            "Peynir",
+            UnitType::Gram,
+            700.0,
+        );
+        let basket_cheese = vec![mk_basket_item("b1", target_kasar, 1, false)];
+        let catalog_cheese = vec![
+            ProductWithOffers {
+                product: lor_only,
+                offers: vec![mk_offer(MarketChain::Bim, "b1", 110.0, UnitType::Gram, 700.0)],
+                aktuel_badges: Vec::new(),
+            },
+            ProductWithOffers {
+                product: tost_sub,
+                offers: vec![mk_offer(MarketChain::Bim, "b1", 295.0, UnitType::Gram, 700.0)],
+                aktuel_badges: Vec::new(),
+            },
+        ];
+        let res_cheese = optimize_basket_pure(
+            "p",
+            &basket_cheese,
+            &catalog_cheese,
+            &[MarketChain::Bim],
+            &mk_settings(2, 50.0),
+        );
+        let cheese_line = &res_cheese
+            .best_single_store
+            .expect("tost peyniri kasar muadili olmali")
+            .assignments[0];
+        assert!(cheese_line.is_substitute);
+        assert_eq!(cheese_line.matched_product_key, "c-tost");
+
+        // 2. Alt-tipsiz genel urun (Sut 1 L) -> sade sut, daha ucuz kakaolu sute tercih edilmeli
+        let target_milk = mk_product(
+            "t-sut",
+            "Sütaş Tam Yağlı Süt 1 L",
+            "Sütaş",
+            "Süt",
+            UnitType::Milliliter,
+            1000.0,
+        );
+        let plain_milk = mk_product(
+            "c-sut",
+            "Dost Tam Yağlı Süt 1 L",
+            "Dost",
+            "Süt",
+            UnitType::Milliliter,
+            1000.0,
+        );
+        let choco_milk = mk_product(
+            "c-kakaolu",
+            "İçim Kakaolu Süt 1 L",
+            "İçim",
+            "Süt",
+            UnitType::Milliliter,
+            1000.0,
+        );
+        let basket_milk = vec![mk_basket_item("b2", target_milk, 1, false)];
+        let catalog_milk = vec![
+            ProductWithOffers {
+                product: choco_milk,
+                offers: vec![mk_offer(
+                    MarketChain::Bim,
+                    "b1",
+                    32.0,
+                    UnitType::Milliliter,
+                    1000.0,
+                )],
+                aktuel_badges: Vec::new(),
+            },
+            ProductWithOffers {
+                product: plain_milk,
+                offers: vec![mk_offer(
+                    MarketChain::Bim,
+                    "b1",
+                    39.0,
+                    UnitType::Milliliter,
+                    1000.0,
+                )],
+                aktuel_badges: Vec::new(),
+            },
+        ];
+        let res_milk = optimize_basket_pure(
+            "p",
+            &basket_milk,
+            &catalog_milk,
+            &[MarketChain::Bim],
+            &mk_settings(2, 50.0),
+        );
+        let milk_line = &res_milk
+            .best_single_store
+            .expect("genel sut muadili bulunmali")
+            .assignments[0];
+        assert!(milk_line.is_substitute);
+        assert_eq!(milk_line.matched_product_key, "c-sut");
     }
 }

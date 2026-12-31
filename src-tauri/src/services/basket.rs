@@ -1,14 +1,15 @@
 use crate::domain::models::{
-    BasketItem, BasketItemView, BasketOptimizationResult, BasketTemplateView, MarketChain,
-    OptimizerSettings, OptimizerSettingsInput, UpdateBasketItemInput,
+    AktuelDeal, BasketItem, BasketItemView, BasketOptimizationResult, BasketTemplateView,
+    MarketChain, OptimizerSettings, OptimizerSettingsInput, ProductWithOffers, StoreOffer,
+    UpdateBasketItemInput,
 };
 use crate::domain::optimizer::optimize_basket_pure;
 use crate::error::{AppError, ErrorCode};
-use crate::services::aktuel::AktuelService;
+use crate::services::aktuel::{aktuel_synthetic_product_key, AktuelService};
 use crate::services::search::SearchService;
 use crate::storage::StorageRepository;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -43,6 +44,14 @@ impl BasketService {
             .await?
             .map(|p| p.id);
         let mut items = self.repo.list_basket_items(profile_id.as_deref()).await?;
+        let aktuel_offers = self.load_aktuel_offers_by_product_key(&items).await;
+        for item in &mut items {
+            if item.offers.is_empty() {
+                if let Some(offer) = aktuel_offers.get(&item.product.product_key) {
+                    item.offers.push(offer.clone());
+                }
+            }
+        }
         if let Some(aktuel) = &self.aktuel {
             aktuel.attach_badges_to_basket(&mut items).await;
         }
@@ -167,7 +176,7 @@ impl BasketService {
             })?;
 
         let settings = self.repo.get_optimizer_settings().await?;
-        let basket_items = self.repo.list_basket_items(Some(&profile.id)).await?;
+        let mut basket_items = self.repo.list_basket_items(Some(&profile.id)).await?;
 
         if basket_items.is_empty() {
             return Ok(optimize_basket_pure(
@@ -193,7 +202,7 @@ impl BasketService {
             }
         }
 
-        let catalog = self
+        let mut catalog = self
             .repo
             .get_profile_catalog_offers(&profile.id, &categories, &product_keys)
             .await?;
@@ -207,6 +216,37 @@ impl BasketService {
         for store in cached_stores {
             if !available_chains.contains(&store.chain) {
                 available_chains.push(store.chain);
+            }
+        }
+
+        // Kataloğa eşleşmeyen aktüel fırsatların (aktuel:<chain>:<ref>) aktif promosyon
+        // fiyatlarını price_history'yi kirletmeden optimizasyon kataloğuna dahil et.
+        let aktuel_offers = self.load_aktuel_offers_by_product_key(&basket_items).await;
+        if !aktuel_offers.is_empty() {
+            for bitem in &mut basket_items {
+                let Some(offer) = aktuel_offers.get(&bitem.product.product_key) else {
+                    continue;
+                };
+                if bitem.offers.is_empty() {
+                    bitem.offers.push(offer.clone());
+                }
+                if !available_chains.contains(&offer.chain) {
+                    available_chains.push(offer.chain);
+                }
+                if let Some(existing) = catalog
+                    .iter_mut()
+                    .find(|pwo| pwo.product.product_key == bitem.product.product_key)
+                {
+                    if !existing.offers.iter().any(|o| o.store_id == offer.store_id) {
+                        existing.offers.push(offer.clone());
+                    }
+                } else {
+                    catalog.push(ProductWithOffers {
+                        product: bitem.product.clone(),
+                        offers: vec![offer.clone()],
+                        aktuel_badges: Vec::new(),
+                    });
+                }
             }
         }
 
@@ -240,12 +280,23 @@ impl BasketService {
                 )
             })?;
 
-        let basket_items = self.repo.list_basket_items(Some(&profile.id)).await?;
+        let mut basket_items = self.repo.list_basket_items(Some(&profile.id)).await?;
+        let aktuel_offers = self.load_aktuel_offers_by_product_key(&basket_items).await;
+        for bitem in &mut basket_items {
+            if bitem.offers.is_empty() {
+                if let Some(offer) = aktuel_offers.get(&bitem.product.product_key) {
+                    bitem.offers.push(offer.clone());
+                }
+            }
+        }
         let threshold = Utc::now() - Duration::hours(max_age_hours.clamp(1, 168));
         let mut seen_queries = HashSet::new();
         let mut titles_to_refresh = Vec::new();
 
         for bitem in &basket_items {
+            if bitem.product.product_key.starts_with("aktuel:") && !bitem.offers.is_empty() {
+                continue;
+            }
             if !force && !item_needs_price_refresh(bitem, threshold) {
                 continue;
             }
@@ -296,6 +347,61 @@ impl BasketService {
             }
         }
         Ok(result)
+    }
+
+    async fn load_aktuel_offers_by_product_key(
+        &self,
+        basket_items: &[BasketItemView],
+    ) -> HashMap<String, StoreOffer> {
+        let has_synthetic = basket_items
+            .iter()
+            .any(|item| item.product.product_key.starts_with("aktuel:"));
+        if !has_synthetic {
+            return HashMap::new();
+        }
+
+        let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+        let deals = self
+            .repo
+            .list_active_aktuel_deals(&today)
+            .await
+            .unwrap_or_default();
+
+        let mut offers: HashMap<String, StoreOffer> = HashMap::new();
+        for deal in deals {
+            if !deal.promo_price_try.is_finite() || deal.promo_price_try < 0.0 {
+                continue;
+            }
+            let key = aktuel_synthetic_product_key(deal.chain, &deal.external_ref);
+            let candidate = aktuel_deal_to_store_offer(&deal);
+            match offers.get(&key) {
+                Some(existing) if existing.price_try <= candidate.price_try => {}
+                _ => {
+                    offers.insert(key, candidate);
+                }
+            }
+        }
+        offers
+    }
+}
+
+fn aktuel_deal_to_store_offer(deal: &AktuelDeal) -> StoreOffer {
+    let branch_name = if deal.date_label.trim().is_empty() {
+        format!("{} Aktüel", deal.chain.display_name())
+    } else {
+        format!("{} ({})", deal.chain.display_name(), deal.date_label.trim())
+    };
+    StoreOffer {
+        store_id: format!("aktuel:{}", deal.id),
+        chain: deal.chain,
+        branch_name,
+        price_try: deal.promo_price_try,
+        unit_price_try: deal.unit_price_try,
+        unit_price_basis: deal.unit_price_basis,
+        is_discounted: true,
+        observed_at: deal.fetched_at.clone(),
+        last_seen_at: deal.fetched_at.clone(),
+        source_adapter: deal.source_adapter.clone(),
     }
 }
 
@@ -552,5 +658,113 @@ mod tests {
         assert!(queries.iter().any(|q| q == "Bayat Tereyagi 500 g"));
         assert!(queries.iter().any(|q| q == "Teklifsiz Zeytin 500 g"));
         assert!(!queries.iter().any(|q| q == "Taze Peynir 500 g"));
+    }
+
+    #[tokio::test]
+    async fn unmatched_aktuel_deal_added_to_basket_is_priced_in_optimization_and_not_missing() {
+        let repo = Arc::new(SqliteRepository::open_in_memory().expect("db"));
+        let adapter = Arc::new(RecordingAdapter::new());
+        let search = Arc::new(SearchService::new(repo.clone(), vec![adapter]));
+        let aktuel = Arc::new(AktuelService::new(repo.clone(), vec![]));
+        let basket = BasketService::new(repo.clone(), search).with_aktuel(aktuel.clone());
+
+        let now = Utc::now();
+        let now_iso = now.to_rfc3339_opts(SecondsFormat::Secs, true);
+        let today = now.date_naive().format("%Y-%m-%d").to_string();
+        let valid_until = (now + Duration::days(5))
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string();
+
+        repo.upsert_location_profile(LocationProfile {
+            id: "prof-akt".to_string(),
+            label: "Trabzon / Of".to_string(),
+            city: "Trabzon".to_string(),
+            district: "Of".to_string(),
+            latitude: 40.94,
+            longitude: 40.26,
+            radius_km: 5.0,
+            is_active: true,
+            created_at: now_iso.clone(),
+            updated_at: now_iso.clone(),
+        })
+        .await
+        .expect("profile");
+
+        let deal = AktuelDeal {
+            id: "bim:2026-12-31:granit-tava-26".to_string(),
+            chain: MarketChain::Bim,
+            source_adapter: "bim_aktuel".to_string(),
+            external_ref: "granit-tava-26".to_string(),
+            title: "Chef's Granit Tava 26 cm".to_string(),
+            brand: Some("Chef's".to_string()),
+            canonical_name: fold_turkish_ascii("Chef's Granit Tava 26 cm"),
+            unit_type: UnitType::Piece,
+            net_quantity: Some(1.0),
+            pack_count: 1,
+            promo_price_try: 349.0,
+            unit_price_try: Some(349.0),
+            unit_price_basis: Some(UnitPriceBasis::Piece),
+            valid_from: today,
+            valid_until: Some(valid_until),
+            date_label: "Cuma Aktüel".to_string(),
+            badge_label: "Cuma BİM 349 ₺".to_string(),
+            image_url: None,
+            fetched_at: now_iso,
+        };
+        repo.upsert_aktuel_deals("bim_aktuel", &[deal.clone()])
+            .await
+            .expect("upsert aktuel deal");
+
+        // 1. Katalog eslesmesi yok -> sentetik aktuel:BIM:... urunu olusturulur ve sepete eklenir
+        let product_key = aktuel
+            .resolve_or_upsert_aktuel_product(&deal.id)
+            .await
+            .expect("resolve aktuel product");
+        assert!(product_key.starts_with("aktuel:BIM:"));
+
+        basket
+            .add_item(&product_key, 2, None)
+            .await
+            .expect("add aktuel item to basket");
+
+        // 2. Sepet listesinde promosyon teklifi gorunmeli
+        let listed = basket.list_items().await.expect("list basket items");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].offers.len(), 1);
+        assert_eq!(listed[0].offers[0].chain, MarketChain::Bim);
+        assert!((listed[0].offers[0].price_try - 349.0).abs() < 0.01);
+
+        // 3. Optimizasyonda BIM altinda 2 x 349 = 698 TL olarak fiyatlanmali ve missing_items bos olmali
+        let opt = basket.optimize().await.expect("optimize basket");
+        let best = opt
+            .best_single_store
+            .expect("aktuel urunu icin BIM tek market plani olusmali");
+        assert_eq!(best.chains, vec![MarketChain::Bim]);
+        assert_eq!(best.covered_count, 1);
+        assert!(
+            best.missing_items.is_empty(),
+            "aktuel firsati missing_items icine dusmemeli"
+        );
+        assert_eq!(best.assignments.len(), 1);
+        assert!(!best.assignments[0].is_substitute);
+        assert!((best.assignments[0].pack_price_try - 349.0).abs() < 0.01);
+        assert!((best.assignments[0].line_total_try - 698.0).abs() < 0.01);
+        assert!(
+            !opt.warnings
+                .iter()
+                .any(|w| w.code == ErrorCode::OptPartialStock),
+            "fiyatlanan aktuel urun icin OPT_PARTIAL_STOCK uyarisi verilmemeli"
+        );
+
+        // 4. price_history ve sync_dirty akisi kirletilmemis olmali
+        let hist = repo
+            .get_price_history(&product_key, 30)
+            .await
+            .expect("price history");
+        assert!(
+            hist.is_empty(),
+            "sentetik aktuel urunleri price_history tablosunu kirletmemeli"
+        );
     }
 }
