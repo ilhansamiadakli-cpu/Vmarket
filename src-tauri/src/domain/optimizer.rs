@@ -829,9 +829,10 @@ pub fn optimize_basket_pure(
                             format_try_tr(effective_savings)
                         ),
                         format!(
-                            "Bölünmüş sepet eşiği ({}) aşıldı; en ucuz tek market olan {} yerine 2 market öneriliyor.",
+                            "Bölünmüş sepet eşiği ({}) aşıldı; en ucuz tek market olan {} yerine {} market öneriliyor.",
                             format_try_tr(normalized_settings.min_savings_try),
-                            single_label
+                            single_label,
+                            split.chains.len()
                         ),
                         effective_savings,
                         common,
@@ -1247,5 +1248,67 @@ mod tests {
         assert_eq!(best.unchecked_total_try, 70.0);
         assert_eq!(best.breakdowns[0].item_count, 2);
         assert_eq!(best.breakdowns[0].unchecked_item_count, 1);
+    }
+
+    #[test]
+    fn split_recommendation_reason_reports_actual_store_count_for_three_stores() {
+        let p1 = mk_product("p1", "Ürün 1 1000 Gr", "M1", "K1", UnitType::Gram, 1000.0);
+        let p2 = mk_product("p2", "Ürün 2 1000 Gr", "M2", "K2", UnitType::Gram, 1000.0);
+        let p3 = mk_product("p3", "Ürün 3 1000 Gr", "M3", "K3", UnitType::Gram, 1000.0);
+        let basket = vec![
+            mk_basket_item("b1", p1.clone(), 1, false),
+            mk_basket_item("b2", p2.clone(), 1, false),
+            mk_basket_item("b3", p3.clone(), 1, false),
+        ];
+        // Her zincir 1 urunde 40 TL daha ucuz: en ucuz tek market = 260 TL, 3 market = 180 TL (80 TL tasarruf)
+        let catalog = vec![
+            ProductWithOffers {
+                product: p1,
+                offers: vec![
+                    mk_offer(MarketChain::A101, "a1", 60.0, UnitType::Gram, 1000.0),
+                    mk_offer(MarketChain::Bim, "b1", 100.0, UnitType::Gram, 1000.0),
+                    mk_offer(MarketChain::Migros, "m1", 100.0, UnitType::Gram, 1000.0),
+                ],
+                aktuel_badges: Vec::new(),
+            },
+            ProductWithOffers {
+                product: p2,
+                offers: vec![
+                    mk_offer(MarketChain::A101, "a1", 100.0, UnitType::Gram, 1000.0),
+                    mk_offer(MarketChain::Bim, "b1", 60.0, UnitType::Gram, 1000.0),
+                    mk_offer(MarketChain::Migros, "m1", 100.0, UnitType::Gram, 1000.0),
+                ],
+                aktuel_badges: Vec::new(),
+            },
+            ProductWithOffers {
+                product: p3,
+                offers: vec![
+                    mk_offer(MarketChain::A101, "a1", 100.0, UnitType::Gram, 1000.0),
+                    mk_offer(MarketChain::Bim, "b1", 100.0, UnitType::Gram, 1000.0),
+                    mk_offer(MarketChain::Migros, "m1", 60.0, UnitType::Gram, 1000.0),
+                ],
+                aktuel_badges: Vec::new(),
+            },
+        ];
+
+        let res = optimize_basket_pure(
+            "p",
+            &basket,
+            &catalog,
+            &[MarketChain::A101, MarketChain::Bim, MarketChain::Migros],
+            &mk_settings(3, 50.0),
+        );
+        assert_eq!(res.recommended_mode, RecommendedMode::Split);
+        let split = res.best_split_plan.expect("3-store split plan");
+        assert_eq!(split.chains.len(), 3);
+        assert!(
+            res.recommendation_reason.contains("3 market öneriliyor"),
+            "3 marketli planda gercek market sayisi yazmali, gelen: {}",
+            res.recommendation_reason
+        );
+        assert!(
+            !res.recommendation_reason.contains("2 market öneriliyor"),
+            "3 marketli planda sabit '2 market' metni kalmamali"
+        );
     }
 }

@@ -870,4 +870,122 @@ describe("MarketRadarStore", () => {
       "aktuel:MIGROS:11550470",
     );
   });
+
+  it("schedules background sync on all template mutations when sync is configured", async () => {
+    vi.useFakeTimers();
+    const triggerSync = vi.fn(async () => ({
+      pushedRows: 1,
+      pulledRows: 0,
+      syncedAt: "2026-12-31T15:00:00Z",
+      status: {
+        configured: true,
+        databaseUrlMasked: "https://vmarket-test.turso.io",
+        lastSyncedAt: "2026-12-31T15:00:00Z",
+        lastErrorCode: null,
+        lastErrorMessage: null,
+      },
+    }));
+    const api = makeApi({
+      getSyncStatus: vi.fn(async () => ({
+        configured: true,
+        databaseUrlMasked: "https://vmarket-test.turso.io",
+        lastSyncedAt: null,
+        lastErrorCode: null,
+        lastErrorMessage: null,
+      })),
+      triggerSync,
+    });
+    const store = new MarketRadarStore(api, { debounceMs: 5 });
+
+    await store.bootstrap();
+    await vi.runAllTimersAsync();
+    const baselineCalls = triggerSync.mock.calls.length;
+
+    await store.saveBasketAsTemplate("Haftalık");
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(triggerSync).toHaveBeenCalledTimes(baselineCalls + 1);
+
+    await store.addTemplateItem("tpl-1", sampleProduct.product.productKey);
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(triggerSync).toHaveBeenCalledTimes(baselineCalls + 2);
+
+    await store.removeTemplateItem("tpl-1", sampleProduct.product.productKey);
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(triggerSync).toHaveBeenCalledTimes(baselineCalls + 3);
+
+    await store.deleteBasketTemplate("tpl-1");
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(triggerSync).toHaveBeenCalledTimes(baselineCalls + 4);
+
+    await store.addAktuelDealToTemplate("tpl-1", "migros:2026-12-27:11550470", 1);
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(triggerSync).toHaveBeenCalledTimes(baselineCalls + 5);
+
+    vi.useRealTimers();
+  });
+
+  it("reloads templates and clears stale optimization after triggerSync", async () => {
+    const remoteTemplate: BasketTemplateView = {
+      id: "tpl-remote",
+      name: "Diğer Cihaz Şablonu",
+      sortOrder: 0,
+      createdAt: "2026-12-31T15:00:00Z",
+      updatedAt: "2026-12-31T15:00:00Z",
+      items: [],
+    };
+    const initialBasket: BasketItemView = {
+      item: {
+        id: "b-1",
+        productKey: sampleProduct.product.productKey,
+        quantity: 1,
+        note: null,
+        isChecked: false,
+        sortOrder: 0,
+        createdAt: "2026-12-31T14:00:00Z",
+        updatedAt: "2026-12-31T14:00:00Z",
+      },
+      product: sampleProduct.product,
+      offers: sampleProduct.offers,
+      aktuelBadges: [],
+    };
+
+    let synced = false;
+    const api = makeApi({
+      getSyncStatus: vi.fn(async () => ({
+        configured: true,
+        databaseUrlMasked: "https://vmarket-test.turso.io",
+        lastSyncedAt: null,
+        lastErrorCode: null,
+        lastErrorMessage: null,
+      })),
+      triggerSync: vi.fn(async () => {
+        synced = true;
+        return {
+          pushedRows: 0,
+          pulledRows: 2,
+          syncedAt: "2026-12-31T15:05:00Z",
+          status: {
+            configured: true,
+            databaseUrlMasked: "https://vmarket-test.turso.io",
+            lastSyncedAt: "2026-12-31T15:05:00Z",
+            lastErrorCode: null,
+            lastErrorMessage: null,
+          },
+        };
+      }),
+      listBasketTemplates: vi.fn(async () => (synced ? [remoteTemplate] : [])),
+      listBasketItems: vi.fn(async () => (synced ? [] : [initialBasket])),
+    });
+
+    const store = new MarketRadarStore(api, { debounceMs: 5 });
+    await store.bootstrap();
+    await vi.waitFor(() => {
+      expect(store.getState().isSyncing).toBe(false);
+      expect(store.getState().templates).toHaveLength(1);
+    });
+
+    expect(store.getState().templates[0].id).toBe("tpl-remote");
+    expect(store.getState().basketItems).toHaveLength(0);
+    expect(store.getState().optimization).toBeNull();
+  });
 });

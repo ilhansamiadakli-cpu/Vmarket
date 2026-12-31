@@ -554,6 +554,7 @@ export class MarketRadarStore {
       const saved = await this.api.saveBasketAsTemplate(name, productKeys);
       const templates = await this.api.listBasketTemplates();
       this.emit({ templates, errorBanner: null });
+      this.scheduleBackgroundSync();
       return saved;
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
@@ -579,6 +580,7 @@ export class MarketRadarStore {
       );
       const templates = await this.api.listBasketTemplates();
       this.emit({ templates, errorBanner: null });
+      this.scheduleBackgroundSync();
       return updated;
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
@@ -615,6 +617,7 @@ export class MarketRadarStore {
       await this.api.removeTemplateItem(templateId, productKey);
       const templates = await this.api.listBasketTemplates();
       this.emit({ templates, errorBanner: null });
+      this.scheduleBackgroundSync();
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
     }
@@ -628,6 +631,7 @@ export class MarketRadarStore {
       await this.api.deleteBasketTemplate(templateId);
       const templates = await this.api.listBasketTemplates();
       this.emit({ templates, errorBanner: null });
+      this.scheduleBackgroundSync();
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
     }
@@ -804,6 +808,7 @@ export class MarketRadarStore {
         : this.state.aktuelProductKeyByDealId;
 
       this.emit({ templates, aktuelProductKeyByDealId, errorBanner: null });
+      this.scheduleBackgroundSync();
       return updated;
     } catch (err) {
       this.emit({ errorBanner: toBanner(err) });
@@ -842,13 +847,16 @@ export class MarketRadarStore {
     this.emit({ isSyncing: true, syncNotice: null });
     try {
       const report = await this.api.triggerSync();
-      const [profiles, topQueries, basketItems, optimizerSettings] = await Promise.all([
-        this.api.listLocationProfiles().catch(() => this.state.profiles),
-        this.api.getTopQueries(20).catch(() => this.state.topQueries),
-        this.api.listBasketItems().catch(() => this.state.basketItems),
-        this.api.getOptimizerSettings().catch(() => this.state.optimizerSettings),
-      ]);
+      const [profiles, topQueries, basketItems, templates, optimizerSettings] =
+        await Promise.all([
+          this.api.listLocationProfiles().catch(() => this.state.profiles),
+          this.api.getTopQueries(20).catch(() => this.state.topQueries),
+          this.api.listBasketItems().catch(() => this.state.basketItems),
+          this.api.listBasketTemplates().catch(() => this.state.templates),
+          this.api.getOptimizerSettings().catch(() => this.state.optimizerSettings),
+        ]);
       const activeProfile = profiles.find((p) => p.isActive) ?? profiles[0] ?? null;
+      const shouldClearOptimization = !activeProfile || basketItems.length === 0;
       this.emit({
         isSyncing: false,
         syncStatus: report.status,
@@ -859,9 +867,11 @@ export class MarketRadarStore {
         activeProfile,
         topQueries,
         basketItems,
+        templates,
         optimizerSettings,
+        ...(shouldClearOptimization ? { optimization: null } : {}),
       });
-      if (activeProfile && basketItems.length > 0 && report.pulledRows > 0) {
+      if (!shouldClearOptimization && report.pulledRows > 0) {
         void this.optimizeBasket();
       }
     } catch (err) {
@@ -951,14 +961,21 @@ export class MarketRadarStore {
   }
 
   private async reloadAfterBackupRestore(): Promise<void> {
-    const [profiles, basketItems, templates, optimizerSettings, topQueries] =
-      await Promise.all([
-        this.api.listLocationProfiles().catch(() => this.state.profiles),
-        this.api.listBasketItems().catch(() => this.state.basketItems),
-        this.api.listBasketTemplates().catch(() => this.state.templates),
-        this.api.getOptimizerSettings().catch(() => this.state.optimizerSettings),
-        this.api.getTopQueries(20).catch(() => this.state.topQueries),
-      ]);
+    const [
+      profiles,
+      basketItems,
+      templates,
+      optimizerSettings,
+      topQueries,
+      backupSnapshots,
+    ] = await Promise.all([
+      this.api.listLocationProfiles().catch(() => this.state.profiles),
+      this.api.listBasketItems().catch(() => this.state.basketItems),
+      this.api.listBasketTemplates().catch(() => this.state.templates),
+      this.api.getOptimizerSettings().catch(() => this.state.optimizerSettings),
+      this.api.getTopQueries(20).catch(() => this.state.topQueries),
+      this.api.listBackupSnapshots().catch(() => this.state.backupSnapshots),
+    ]);
     const activeProfile = profiles.find((p) => p.isActive) ?? profiles[0] ?? null;
     this.emit({
       profiles,
@@ -967,6 +984,7 @@ export class MarketRadarStore {
       templates,
       optimizerSettings,
       topQueries,
+      backupSnapshots,
       errorBanner: null,
     });
     if (activeProfile && basketItems.length > 0) {
