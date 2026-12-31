@@ -26,7 +26,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 const SQLITE_IN_CHUNK_SIZE: usize = 500;
-const CURRENT_SCHEMA_VERSION: i64 = 8;
+const CURRENT_SCHEMA_VERSION: i64 = 9;
 
 pub(super) const SCHEMA_0001_SQL: &str = include_str!("../../../migrations/0001_initial_schema.sql");
 pub(super) const SCHEMA_0002_SQL: &str = include_str!("../../../migrations/0002_basket_and_aktuel.sql");
@@ -36,6 +36,7 @@ const SCHEMA_0005_SQL: &str = include_str!("../../../migrations/0005_sync_revisi
 const SCHEMA_0006_SQL: &str = include_str!("../../../migrations/0006_query_indexes.sql");
 const SCHEMA_0007_SQL: &str = include_str!("../../../migrations/0007_basket_templates.sql");
 pub(super) const SCHEMA_0008_SQL: &str = include_str!("../../../migrations/0008_sync_basket_templates.sql");
+pub(super) const SCHEMA_0009_SQL: &str = include_str!("../../../migrations/0009_price_history_sync_dirty.sql");
 
 #[derive(Clone)]
 pub struct SqliteRepository {
@@ -169,6 +170,7 @@ impl SqliteRepository {
         Self::apply_migration(conn, 6, SCHEMA_0006_SQL)?;
         Self::apply_migration(conn, 7, SCHEMA_0007_SQL)?;
         Self::apply_migration(conn, 8, SCHEMA_0008_SQL)?;
+        Self::apply_migration(conn, 9, SCHEMA_0009_SQL)?;
 
         Ok(())
     }
@@ -708,6 +710,13 @@ impl StorageRepository for SqliteRepository {
         since_iso: Option<&str>,
     ) -> Result<SyncChangeSet, AppError> {
         self.collect_sync_changes_since_impl(since_iso).await
+    }
+
+    async fn mark_price_history_synced(
+        &self,
+        synced: &[PriceHistoryPoint],
+    ) -> Result<usize, AppError> {
+        self.mark_price_history_synced_impl(synced).await
     }
 
     async fn apply_remote_sync_changes(&self, changes: &SyncChangeSet) -> Result<usize, AppError> {

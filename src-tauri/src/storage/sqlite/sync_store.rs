@@ -244,7 +244,7 @@ impl SqliteRepository {
                 changes.optimizer_settings = settings;
             }
 
-            // 5. Delta fiyat gecmisi
+            // 5. Delta fiyat gecmisi (ilk tam push veya yerelde degisen sync_dirty=1 kayitlar)
             {
                 let mut stmt = conn
                     .prepare(
@@ -252,7 +252,7 @@ impl SqliteRepository {
                                 unit_price_try, unit_price_basis, is_discounted,
                                 observed_at, last_seen_at, source_adapter
                          FROM price_history
-                         WHERE ?1 = '' OR last_seen_at >= ?1 OR observed_at >= ?1
+                         WHERE ?1 = '' OR sync_dirty = 1
                          ORDER BY last_seen_at ASC",
                     )
                     .map_err(map_db_err)?;
@@ -377,6 +377,46 @@ impl SqliteRepository {
         .await
     }
 
+
+    pub(super) async fn mark_price_history_synced_impl(
+        &self,
+        synced: &[PriceHistoryPoint],
+    ) -> Result<usize, AppError> {
+        if synced.is_empty() {
+            return Ok(0);
+        }
+        let targets: Vec<(String, String, i64)> = synced
+            .iter()
+            .map(|ph| {
+                (
+                    ph.id.clone(),
+                    ph.last_seen_at.clone(),
+                    if ph.is_discounted { 1 } else { 0 },
+                )
+            })
+            .collect();
+        self.run_blocking(move |conn| {
+            let tx = conn.transaction().map_err(map_db_err)?;
+            let mut cleared = 0usize;
+            for (id, last_seen_at, is_discounted) in targets {
+                // Push sirasinda ayni satir yerelde yeniden guncellendiyse sync_dirty=1 korunur.
+                let rows = tx
+                    .execute(
+                        "UPDATE price_history
+                         SET sync_dirty = 0
+                         WHERE id = ?1
+                           AND last_seen_at = ?2
+                           AND is_discounted = ?3",
+                        params![id, last_seen_at, is_discounted],
+                    )
+                    .map_err(map_db_err)?;
+                cleared += rows;
+            }
+            tx.commit().map_err(map_db_err)?;
+            Ok(cleared)
+        })
+        .await
+    }
 
     pub(super) async fn apply_remote_sync_changes_impl(&self, changes: &SyncChangeSet) -> Result<usize, AppError> {
         let changes = changes.clone();
@@ -851,8 +891,19 @@ impl SqliteRepository {
                     if ph.last_seen_at > existing_last_seen {
                         let rows = tx
                             .execute(
-                                "UPDATE price_history SET last_seen_at = ?2 WHERE id = ?1",
-                                params![ph.id, ph.last_seen_at],
+                                "UPDATE price_history
+                                 SET last_seen_at = ?2,
+                                     is_discounted = ?3,
+                                     unit_price_try = COALESCE(?4, unit_price_try),
+                                     unit_price_basis = COALESCE(?5, unit_price_basis)
+                                 WHERE id = ?1",
+                                params![
+                                    ph.id,
+                                    ph.last_seen_at,
+                                    if ph.is_discounted { 1 } else { 0 },
+                                    ph.unit_price_try,
+                                    ph.unit_price_basis.map(UnitPriceBasis::as_db_str)
+                                ],
                             )
                             .map_err(map_db_err)?;
                         applied += rows;
@@ -878,8 +929,19 @@ impl SqliteRepository {
                     if ph.last_seen_at > existing_last_seen {
                         let rows = tx
                             .execute(
-                                "UPDATE price_history SET last_seen_at = ?2 WHERE id = ?1",
-                                params![existing_id, ph.last_seen_at],
+                                "UPDATE price_history
+                                 SET last_seen_at = ?2,
+                                     is_discounted = ?3,
+                                     unit_price_try = COALESCE(?4, unit_price_try),
+                                     unit_price_basis = COALESCE(?5, unit_price_basis)
+                                 WHERE id = ?1",
+                                params![
+                                    existing_id,
+                                    ph.last_seen_at,
+                                    if ph.is_discounted { 1 } else { 0 },
+                                    ph.unit_price_try,
+                                    ph.unit_price_basis.map(UnitPriceBasis::as_db_str)
+                                ],
                             )
                             .map_err(map_db_err)?;
                         applied += rows;
@@ -890,8 +952,8 @@ impl SqliteRepository {
                             "INSERT OR IGNORE INTO price_history (
                                 id, product_key, store_id, chain, price_try,
                                 unit_price_try, unit_price_basis, is_discounted,
-                                observed_at, last_seen_at, source_adapter
-                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                observed_at, last_seen_at, source_adapter, sync_dirty
+                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0)",
                             params![
                                 ph.id,
                                 ph.product_key,

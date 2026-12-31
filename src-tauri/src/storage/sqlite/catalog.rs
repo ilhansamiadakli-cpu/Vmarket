@@ -134,7 +134,8 @@ impl SqliteRepository {
                              SET last_seen_at = ?2,
                                  is_discounted = ?3,
                                  unit_price_try = COALESCE(?4, unit_price_try),
-                                 unit_price_basis = COALESCE(?5, unit_price_basis)
+                                 unit_price_basis = COALESCE(?5, unit_price_basis),
+                                 sync_dirty = 1
                              WHERE id = ?1",
                             params![
                                 existing_id,
@@ -153,8 +154,8 @@ impl SqliteRepository {
                             "INSERT INTO price_history (
                                 id, product_key, store_id, chain, price_try,
                                 unit_price_try, unit_price_basis, is_discounted,
-                                observed_at, last_seen_at, source_adapter
-                            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                observed_at, last_seen_at, source_adapter, sync_dirty
+                            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1)",
                             params![
                                 id,
                                 obs.product_key,

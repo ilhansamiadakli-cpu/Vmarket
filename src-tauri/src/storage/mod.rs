@@ -161,6 +161,10 @@ pub trait StorageRepository: Send + Sync {
         &self,
         since_iso: Option<&str>,
     ) -> Result<SyncChangeSet, AppError>;
+    async fn mark_price_history_synced(
+        &self,
+        synced: &[PriceHistoryPoint],
+    ) -> Result<usize, AppError>;
     async fn apply_remote_sync_changes(&self, changes: &SyncChangeSet) -> Result<usize, AppError>;
 
     // Yerel JSON Yedekleme ve Geri Yukleme

@@ -1241,6 +1241,10 @@ fn build_push_statements(changes: &SyncChangeSet) -> Vec<PipelineStatement> {
              )
              ON CONFLICT(id) DO UPDATE SET
                  last_seen_at = MAX(price_history.last_seen_at, excluded.last_seen_at),
+                 is_discounted = CASE WHEN excluded.last_seen_at >= price_history.last_seen_at
+                     THEN excluded.is_discounted ELSE price_history.is_discounted END,
+                 unit_price_try = COALESCE(excluded.unit_price_try, price_history.unit_price_try),
+                 unit_price_basis = COALESCE(excluded.unit_price_basis, price_history.unit_price_basis),
                  server_rev = (SELECT current_rev FROM sync_meta WHERE id = 'default')",
             vec![
                 arg_text(&ph.id),
@@ -1894,6 +1898,11 @@ impl SyncService {
                 self.transport
                     .execute_transaction(&creds, &push_stmts, false, cancel.child_token())
                     .await?;
+                if !local_changes.price_history.is_empty() {
+                    self.repo
+                        .mark_price_history_synced(&local_changes.price_history)
+                        .await?;
+                }
             }
 
             // 3. Uzak delta degisikliklerini tek tutarli okuma anlik goruntusunden cek ve uygula
@@ -3995,5 +4004,221 @@ mod tests {
             count_after_ok, 2,
             "gercek Turso test veritabaninda ayri COMMIT istegi 2 satiri kalici kaydetmeli"
         );
+    }
+
+    #[tokio::test]
+    async fn backdated_price_history_syncs_after_prior_push_without_resyncing_clean_rows() {
+        let dir_a = tempdir().expect("dir a");
+        let dir_b = tempdir().expect("dir b");
+        let repo_a = Arc::new(SqliteRepository::open_in_memory().expect("db a"));
+        let repo_b = Arc::new(SqliteRepository::open_in_memory().expect("db b"));
+        let remote = Arc::new(InMemoryRemoteTransport::new());
+
+        let svc_a = configured_service(repo_a.clone(), dir_a.path(), remote.clone()).await;
+        let svc_b = configured_service(repo_b.clone(), dir_b.path(), remote.clone()).await;
+
+        let now = Utc::now();
+        let t_init = (now - chrono::Duration::days(3)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let t_backdated_new =
+            (now - chrono::Duration::days(2)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let t_backdated_touch =
+            (now - chrono::Duration::days(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
+
+        repo_a
+            .upsert_location_profile(LocationProfile {
+                id: "loc-ph".to_string(),
+                label: "Trabzon / Of".to_string(),
+                city: "Trabzon".to_string(),
+                district: "Of".to_string(),
+                latitude: 40.94,
+                longitude: 40.26,
+                radius_km: 5.0,
+                is_active: true,
+                created_at: t_init.clone(),
+                updated_at: t_init.clone(),
+            })
+            .await
+            .expect("profile");
+        repo_a
+            .upsert_stores(&[Store {
+                id: "bim-ph".to_string(),
+                chain: MarketChain::Bim,
+                branch_name: "BİM Of".to_string(),
+                address: None,
+                latitude: None,
+                longitude: None,
+                location_profile_id: Some("loc-ph".to_string()),
+                source_adapter: "marketfiyati".to_string(),
+                updated_at: t_init.clone(),
+            }])
+            .await
+            .expect("store");
+        repo_a
+            .upsert_products(&[Product {
+                product_key: "p-backdated".to_string(),
+                barcode: None,
+                title: "Teksüt Kaşar Peyniri 700 g".to_string(),
+                brand: Some("Teksüt".to_string()),
+                canonical_name: fold_turkish_ascii("Teksüt Kaşar Peyniri 700 g"),
+                canonical_category: Some("Peynir".to_string()),
+                unit_type: UnitType::Gram,
+                net_quantity: Some(700.0),
+                pack_count: 1,
+                image_url: None,
+                source_adapter: "marketfiyati".to_string(),
+                first_seen_at: t_init.clone(),
+                updated_at: t_init.clone(),
+            }])
+            .await
+            .expect("product");
+        repo_a
+            .record_price_observations(&[PriceObservation {
+                product_key: "p-backdated".to_string(),
+                store_id: "bim-ph".to_string(),
+                chain: MarketChain::Bim,
+                price_try: 419.0,
+                unit_price_try: Some(598.57),
+                unit_price_basis: Some(UnitPriceBasis::Kg),
+                is_discounted: false,
+                observed_at: t_init.clone(),
+                source_adapter: "marketfiyati".to_string(),
+            }])
+            .await
+            .expect("initial price");
+
+        // 1. Ilk sync: Cihaz A -> Turso -> Cihaz B
+        let a_sync_1 = svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync 1");
+        assert!(a_sync_1.pushed_rows >= 1);
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync 1");
+
+        let b_hist_1 = repo_b
+            .get_price_history("p-backdated", 30)
+            .await
+            .expect("b hist 1");
+        assert_eq!(b_hist_1.len(), 1);
+        assert!((b_hist_1[0].price_try - 419.0).abs() < 0.01);
+
+        // 2. Degisiklik yokken tekrarli sync: temiz kayitlar tekrar push edilmemeli
+        let a_state_1 = repo_a.get_sync_state().await.expect("a state 1");
+        let a_idle_delta = repo_a
+            .collect_sync_changes_since(a_state_1.last_pushed_at.as_deref())
+            .await
+            .expect("a idle delta");
+        assert!(
+            a_idle_delta.price_history.is_empty(),
+            "temiz price_history satirlari tekrarli sync'te yeniden toplanmamali"
+        );
+        let a_sync_idle = svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a idle sync");
+        assert_eq!(
+            a_sync_idle.pushed_rows, 0,
+            "degisiklik yokken tekrarli sync hic satir gondermemeli"
+        );
+
+        // 3. last_pushed_at'ten 2 gun ONCE tarihli yeni fiyat kaydi (or. marketfiyati index_time)
+        repo_a
+            .record_price_observations(&[PriceObservation {
+                product_key: "p-backdated".to_string(),
+                store_id: "bim-ph".to_string(),
+                chain: MarketChain::Bim,
+                price_try: 399.0,
+                unit_price_try: Some(570.0),
+                unit_price_basis: Some(UnitPriceBasis::Kg),
+                is_discounted: true,
+                observed_at: t_backdated_new.clone(),
+                source_adapter: "marketfiyati".to_string(),
+            }])
+            .await
+            .expect("backdated new price");
+
+        // Yalnizca yeni 1 dirty satir toplanmali (eski 419.0 satiri tekrar gitmemeli)
+        let a_state_2 = repo_a.get_sync_state().await.expect("a state 2");
+        let a_backdated_delta = repo_a
+            .collect_sync_changes_since(a_state_2.last_pushed_at.as_deref())
+            .await
+            .expect("a backdated delta");
+        assert_eq!(
+            a_backdated_delta.price_history.len(),
+            1,
+            "yalnizca yeni eski-tarihli dirty satir push edilmeli"
+        );
+        assert!((a_backdated_delta.price_history[0].price_try - 399.0).abs() < 0.01);
+
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync backdated new");
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync backdated new");
+
+        let b_hist_2 = repo_b
+            .get_price_history("p-backdated", 30)
+            .await
+            .expect("b hist 2");
+        assert_eq!(
+            b_hist_2.len(),
+            2,
+            "eski tarihli yeni fiyat kaydi Cihaz B'ye eksiksiz ulasmali"
+        );
+        assert!((b_hist_2[1].price_try - 399.0).abs() < 0.01);
+        assert!(b_hist_2[1].is_discounted);
+
+        // 4. last_pushed_at'ten 1 gun ONCE tarihli ayni fiyat guncellemesi (touch + is_discounted degisimi)
+        repo_a
+            .record_price_observations(&[PriceObservation {
+                product_key: "p-backdated".to_string(),
+                store_id: "bim-ph".to_string(),
+                chain: MarketChain::Bim,
+                price_try: 399.0,
+                unit_price_try: Some(570.0),
+                unit_price_basis: Some(UnitPriceBasis::Kg),
+                is_discounted: false,
+                observed_at: t_backdated_touch.clone(),
+                source_adapter: "marketfiyati".to_string(),
+            }])
+            .await
+            .expect("backdated touch");
+
+        svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a sync backdated touch");
+        svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b sync backdated touch");
+
+        let b_hist_3 = repo_b
+            .get_price_history("p-backdated", 30)
+            .await
+            .expect("b hist 3");
+        assert_eq!(b_hist_3.len(), 2);
+        assert_eq!(b_hist_3[1].last_seen_at, t_backdated_touch);
+        assert!(
+            !b_hist_3[1].is_discounted,
+            "eski tarihli touch guncellemesi last_seen_at ve is_discounted degisimini Cihaz B'ye iletmeli"
+        );
+
+        // 5. Sonrasinda hem Cihaz A hem Cihaz B (uzaktan cektigi satirlari geri yansitmadan) 0 satir gondermeli
+        let a_final = svc_a
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("a final sync");
+        let b_final = svc_b
+            .sync_now(CancellationToken::new())
+            .await
+            .expect("b final sync");
+        assert_eq!(a_final.pushed_rows, 0);
+        assert_eq!(b_final.pushed_rows, 0);
     }
 }

@@ -1523,8 +1523,8 @@
                 .collect();
             assert_eq!(
                 versions,
-                vec![1, 2, 3, 4, 5, 6, 7, 8],
-                "iterasyon {iter}: 1..=8 migration surumleri eksiksiz kayitli olmali"
+                vec![1, 2, 3, 4, 5, 6, 7, 8, 9],
+                "iterasyon {iter}: 1..=9 migration surumleri eksiksiz kayitli olmali"
             );
         }
     }
@@ -1659,4 +1659,117 @@
             params![now],
         )
         .expect("0008 sonrasi basket_template tombstone eklenebilmeli");
+    }
+
+    #[tokio::test]
+    async fn migration_0009_marks_existing_price_history_dirty_and_preserves_concurrent_touch() {
+        let dir = tempdir().expect("tempdir");
+        let db_path = dir.path().join("m0009-upgrade.db");
+        let now = now_rfc3339();
+        let old_ts = "2026-12-20T05:23:00Z".to_string();
+
+        // v8 veritabani kur ve eski tarihli bir price_history satiri yaz
+        {
+            let conn = Connection::open(&db_path).expect("v8 conn");
+            conn.execute_batch("PRAGMA foreign_keys = ON;").expect("fk");
+            SqliteRepository::apply_migration(&conn, 1, SCHEMA_0001_SQL).expect("m1");
+            SqliteRepository::apply_migration(&conn, 2, SCHEMA_0002_SQL).expect("m2");
+            SqliteRepository::apply_migration(&conn, 3, SCHEMA_0003_SQL).expect("m3");
+            SqliteRepository::apply_migration(&conn, 4, SCHEMA_0004_SQL).expect("m4");
+            SqliteRepository::apply_migration(&conn, 5, SCHEMA_0005_SQL).expect("m5");
+            SqliteRepository::apply_migration(&conn, 6, SCHEMA_0006_SQL).expect("m6");
+            SqliteRepository::apply_migration(&conn, 7, SCHEMA_0007_SQL).expect("m7");
+            SqliteRepository::apply_migration(&conn, 8, SCHEMA_0008_SQL).expect("m8");
+
+            conn.execute(
+                "INSERT INTO products (
+                    product_key, barcode, title, brand, canonical_name, canonical_category,
+                    unit_type, net_quantity, pack_count, image_url, source_adapter,
+                    first_seen_at, updated_at
+                 ) VALUES ('p-old', NULL, 'Eski Urun', 'Test', 'eski urun', 'Temel',
+                           'PIECE', 1.0, 1, NULL, 'marketfiyati', ?1, ?1)",
+                params![old_ts],
+            )
+            .expect("insert product");
+            conn.execute(
+                "INSERT INTO stores (
+                    id, chain, branch_name, address, latitude, longitude,
+                    location_profile_id, source_adapter, updated_at
+                 ) VALUES ('st-old', 'BIM', 'Bim Merkez', NULL, NULL, NULL, NULL, 'marketfiyati', ?1)",
+                params![old_ts],
+            )
+            .expect("insert store");
+            conn.execute(
+                "INSERT INTO price_history (
+                    id, product_key, store_id, chain, price_try,
+                    unit_price_try, unit_price_basis, is_discounted,
+                    observed_at, last_seen_at, source_adapter
+                 ) VALUES ('ph-old-1', 'p-old', 'st-old', 'BIM', 99.5,
+                           99.5, 'PIECE', 0, ?1, ?1, 'marketfiyati')",
+                params![old_ts],
+            )
+            .expect("insert v8 price_history");
+        }
+
+        // SqliteRepository::open 0009 migration'ini uygular ve mevcut satiri sync_dirty=1 yapar
+        let repo = SqliteRepository::open(&db_path).expect("open upgraded repo");
+        let pending_before = repo
+            .collect_sync_changes_since(Some(&now))
+            .await
+            .expect("collect after 0009");
+        assert_eq!(
+            pending_before.price_history.len(),
+            1,
+            "0009 sonrasi eski tarihli mevcut satir sync_dirty=1 olarak push adayina girmeli"
+        );
+        let pushed_snapshot = pending_before.price_history.clone();
+
+        // Push devam ederken yerelde ayni satir yeniden guncellenirse (touch):
+        let touched_ts = "2026-12-21T09:00:00Z".to_string();
+        repo.record_price_observations(&[PriceObservation {
+            product_key: "p-old".to_string(),
+            store_id: "st-old".to_string(),
+            chain: MarketChain::Bim,
+            price_try: 99.5,
+            unit_price_try: Some(99.5),
+            unit_price_basis: Some(UnitPriceBasis::Piece),
+            is_discounted: true,
+            observed_at: touched_ts,
+            source_adapter: "marketfiyati".to_string(),
+        }])
+        .await
+        .expect("concurrent touch");
+
+        // Eski snapshot ile mark_price_history_synced cagrildiginda eszamanli degisiklik temizlenmemeli
+        let cleared_stale = repo
+            .mark_price_history_synced(&pushed_snapshot)
+            .await
+            .expect("mark stale snapshot");
+        assert_eq!(
+            cleared_stale, 0,
+            "push sirasinda degisen satirin sync_dirty bayragi eski snapshot ile sifirlanmamali"
+        );
+
+        let still_pending = repo
+            .collect_sync_changes_since(Some(&now))
+            .await
+            .expect("still pending");
+        assert_eq!(still_pending.price_history.len(), 1);
+        assert!(still_pending.price_history[0].is_discounted);
+
+        // Guncel snapshot ile mark_price_history_synced -> artik temizlenmeli
+        let cleared_fresh = repo
+            .mark_price_history_synced(&still_pending.price_history)
+            .await
+            .expect("mark fresh snapshot");
+        assert_eq!(cleared_fresh, 1);
+
+        let after_clean = repo
+            .collect_sync_changes_since(Some(&now))
+            .await
+            .expect("after clean");
+        assert!(
+            after_clean.price_history.is_empty(),
+            "sync_dirty=0 olduktan sonra tekrarli sync'te yeniden toplanmamali"
+        );
     }
